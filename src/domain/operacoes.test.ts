@@ -227,7 +227,21 @@ describe('Estoque', () => {
     const lotId = buyCash().items[0].lotId;
     reserve(db, lotId, 900, 'op-1');
     expect(() => reserve(db, lotId, 200, 'op-2')).toThrow(/indisponível/);
-    expect(() => addMovement(db, { lotId, type: 'consumo', qty: 1001, ref: { kind: 'manual' }, key: 'k1' })).toThrow(/insuficiente/);
+    expect(() => addMovement(db, { lotId, type: 'ajuste_neg', qty: 1001, ref: { kind: 'manual' }, key: 'k1' })).toThrow(/insuficiente/);
+  });
+  it('consumo acima do saldo deixa o lote negativo; liberar reserva com lote negativo não trava', () => {
+    const lotId = buyCash().items[0].lotId;
+    reserve(db, lotId, 600, 'op-1');
+    reserve(db, lotId, 300, 'op-2');
+    addMovement(db, { lotId, type: 'consumo', qty: 990, ref: { kind: 'op', id: 'op-3' }, key: 'op:op-3:consumo' });
+    // saldo 10, reservado 900 → op-2 conclui: libera a própria reserva e consome além do saldo
+    releaseAll(db, 'op-2');
+    addMovement(db, { lotId, type: 'consumo', qty: 300, ref: { kind: 'op', id: 'op-2' }, key: 'op:op-2:consumo' });
+    const b = lotBalance(db, lotId);
+    expect([b.physical, b.reserved, b.available].map(String)).toEqual(['-290', '600', '-890']);
+    // Inventário corrige o lote mesmo abaixo do reservado
+    adjustInventory(db, { lotId, countedQty: 0, reason: 'conferido' });
+    expect(lotBalance(db, lotId).physical.toString()).toBe('0');
   });
   it('consumo real pode usar material reservado por outra ordem (disponível fica negativo)', () => {
     const lotId = buyCash().items[0].lotId;

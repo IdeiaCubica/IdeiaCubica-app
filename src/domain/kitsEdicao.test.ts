@@ -93,7 +93,9 @@ describe('Kits de entrega', () => {
     cancelSale(db, sale.id, 'teste');
     expect(materialStatement(db, bagId).physical.toString()).toBe('100');
     expect(deleteDeliveryKit(db, kit.id)).toBe('inativado');
-    expect(() => consumeKit(db, kit.id, 500, { kind: 'venda', id: 'x' })).toThrow(/insuficiente/);
+    // Kit acima do saldo não trava: o lote fica negativo para o usuário conferir
+    consumeKit(db, kit.id, 500, { kind: 'venda', id: 'x' });
+    expect(materialStatement(db, bagId).physical.toString()).toBe('-400');
   });
 });
 

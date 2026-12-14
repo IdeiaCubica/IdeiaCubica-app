@@ -94,27 +94,36 @@ export function consumeKit(db: DB, kitId: ID, qty: number, ref: { kind: 'venda';
   const byMat = new Map<ID, Decimal>();
   for (const it of kit.items) byMat.set(it.materialId, (byMat.get(it.materialId) ?? ZERO).plus(D(it.qty).times(qty)));
   const needs = [...byMat.entries()].map(([materialId, need]) => ({ materialId, need }));
-  // Verifica tudo antes de movimentar (tudo ou nada).
+  // Só exige que o insumo tenha algum lote (para saber o custo). Falta de saldo não trava:
+  // o que faltar sai do lote mais recente, que fica negativo para o usuário conferir.
   for (const it of needs) {
-    const need = it.need;
-    const avail = db.lots.filter((l) => l.materialId === it.materialId).reduce((a, l) => a.plus(lotBalance(db, l.id).available), ZERO);
-    if (avail.lt(need)) {
+    if (!db.lots.some((l) => l.materialId === it.materialId)) {
       const m = db.materials.find((x) => x.id === it.materialId);
-      throw new BusinessError(`Estoque insuficiente para o kit "${kit.name}": ${m ? materialLabel(m) : 'insumo'} — precisa ${need.toString()} ${m?.unit ?? ''}, disponível ${avail.toString()}. Registre a compra ou desmarque o kit.`);
+      throw new BusinessError(`O insumo ${m ? materialLabel(m) : ''} do kit "${kit.name}" não tem nenhum lote no estoque. Registre a compra ou o estoque inicial, ou desmarque o kit.`);
     }
   }
   let cost = sum(kit.extras.map((e) => D(e.cost))).times(qty);
   for (const it of needs) {
     let remaining = it.need;
     const lots = db.lots.filter((l) => l.materialId === it.materialId).sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
+    const takes = new Map<ID, Decimal>();
     for (const lot of lots) {
       if (remaining.lte(0)) break;
       const free = lotBalance(db, lot.id).available;
       if (free.lte(0)) continue;
       const take = Decimal.min(free, remaining);
+      takes.set(lot.id, take);
+      remaining = remaining.minus(take);
+    }
+    if (remaining.gt(0)) {
+      const last = lots[lots.length - 1];
+      takes.set(last.id, (takes.get(last.id) ?? ZERO).plus(remaining));
+    }
+    for (const lot of lots) {
+      const take = takes.get(lot.id);
+      if (!take) continue;
       addMovement(db, { lotId: lot.id, type: 'consumo', qty: take.toNumber(), date, ref, key: `${ref.kind}:${ref.id}:kit:${lot.id}`, reason: `Kit de entrega: ${kit.name}` });
       cost = cost.plus(take.times(D(lot.unitCost)));
-      remaining = remaining.minus(take);
     }
   }
   return cents(cost);

@@ -101,8 +101,11 @@ export interface MovementInput {
 /**
  * Registra uma movimentação validando:
  * - idempotência (a mesma `key` não pode ser aplicada duas vezes);
- * - saldo físico e reservado nunca negativos;
- * - reserva nunca maior que o disponível (consumo e perda podem usar material reservado por outras ordens).
+ * - reservado nunca negativo;
+ * - nova reserva nunca maior que o disponível.
+ * Consumo e perda registram o que JÁ saiu fisicamente e nunca são bloqueados por saldo: podem usar
+ * material reservado por outras ordens e deixar o lote negativo (o usuário confere e corrige pelo
+ * inventário; o material aparece como falta em Reposição). Ajuste negativo e devolução não deixam negativo.
  */
 export function addMovement(db: DB, input: MovementInput): StockMovement {
   requirePositive(input.qty, 'A quantidade');
@@ -118,14 +121,13 @@ export function addMovement(db: DB, input: MovementInput): StockMovement {
   const newReserved = bal.reserved.plus(q.times(rs));
   const mat = db.materials.find((m) => m.id === lot.materialId);
   const u = mat?.unit ?? '';
-  if (newPhysical.isNegative()) {
+  const realOutflow = input.type === 'consumo' || input.type === 'perda';
+  if (!realOutflow && newPhysical.isNegative()) {
     throw new BusinessError(`Saldo insuficiente no lote ${lot.code}: disponível fisicamente ${bal.physical.toString()} ${u}, solicitado ${q.toString()} ${u}.`);
   }
   if (newReserved.isNegative()) throw new BusinessError(`A liberação excede a quantidade reservada no lote ${lot.code}.`);
-  // Consumo e perda registram o que JÁ saiu fisicamente: podem invadir o que outras ordens reservaram
-  // (o disponível fica negativo e aparece como falta em Reposição). A trava vale para reservas e demais saídas.
-  const realOutflow = input.type === 'consumo' || input.type === 'perda';
-  if (!realOutflow && newReserved.gt(newPhysical)) {
+  // Só uma NOVA reserva é barrada pelo disponível; liberar reserva nunca trava, mesmo com o lote negativo.
+  if (input.type === 'reserva' && newReserved.gt(newPhysical)) {
     throw new BusinessError(`Quantidade indisponível no lote ${lot.code}: disponível ${bal.available.toString()} ${u} (saldo ${bal.physical.toString()} − reservado ${bal.reserved.toString()}).`);
   }
   const mov: StockMovement = {
@@ -212,9 +214,7 @@ export function adjustInventory(db: DB, input: { lotId: ID; countedQty: number; 
   const bal = lotBalance(db, lot.id);
   const diff = D(input.countedQty).minus(bal.physical);
   if (diff.isZero()) throw new BusinessError('A contagem é igual ao saldo do sistema; nenhum ajuste necessário.');
-  if (D(input.countedQty).lt(bal.reserved)) {
-    throw new BusinessError(`A contagem (${input.countedQty}) é menor que a quantidade reservada (${bal.reserved}). Cancele ou ajuste as reservas antes.`);
-  }
+  // Contagem abaixo do reservado é aceita: o disponível fica negativo e o material aparece como falta em Reposição.
   const mov = addMovement(db, {
     lotId: lot.id, type: diff.isPositive() ? 'ajuste_pos' : 'ajuste_neg', qty: diff.abs().toNumber(), date: input.date,
     ref: { kind: 'inventario' }, key: `inventario:${newId()}`, reason: `Contado ${input.countedQty}; sistema ${bal.physical}. ${reason}`,

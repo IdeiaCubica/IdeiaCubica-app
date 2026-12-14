@@ -2,6 +2,19 @@
 
 Formato: [versionamento semântico](docs/VERSIONAMENTO.md). Datas no padrão DD/MM/AAAA.
 
+## v1.31.2 — 14/12/2026
+
+### Estoque de material pode ficar negativo (sem trava na produção)
+- A v1.31.1 ainda travava quando o lote já estava com disponível negativo: ao concluir, a **liberação da
+  reserva** da própria ordem também era barrada. Caso: lote L-0022 com saldo 9,42 g e 64 g reservados.
+- Agora **concluir a produção nunca trava por saldo**: o consumo e as perdas são baixados mesmo que passem do
+  saldo do lote, e o lote fica **negativo**. O usuário confere e corrige pelo **inventário** (contagem) do lote.
+- **Kit de entrega** na venda/entrega também não trava mais por falta de saldo: o que faltar sai do lote mais
+  recente do insumo, que fica negativo. Só pede que o insumo tenha ao menos um lote (para saber o custo).
+- **Inventário** aceita contagem menor que a quantidade reservada (antes pedia para cancelar reservas).
+- Continua bloqueado: **reservar** acima do disponível (a ordem fica “Aguardando material”) e ajuste negativo
+  ou devolução de compra acima do saldo.
+
 ## v1.31.1 — 14/12/2026
 
 ### Concluir produção sem trava de material reservado

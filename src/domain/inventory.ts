@@ -102,7 +102,7 @@ export interface MovementInput {
  * Registra uma movimentação validando:
  * - idempotência (a mesma `key` não pode ser aplicada duas vezes);
  * - saldo físico e reservado nunca negativos;
- * - reserva nunca maior que o disponível.
+ * - reserva nunca maior que o disponível (consumo e perda podem usar material reservado por outras ordens).
  */
 export function addMovement(db: DB, input: MovementInput): StockMovement {
   requirePositive(input.qty, 'A quantidade');
@@ -122,7 +122,10 @@ export function addMovement(db: DB, input: MovementInput): StockMovement {
     throw new BusinessError(`Saldo insuficiente no lote ${lot.code}: disponível fisicamente ${bal.physical.toString()} ${u}, solicitado ${q.toString()} ${u}.`);
   }
   if (newReserved.isNegative()) throw new BusinessError(`A liberação excede a quantidade reservada no lote ${lot.code}.`);
-  if (newReserved.gt(newPhysical)) {
+  // Consumo e perda registram o que JÁ saiu fisicamente: podem invadir o que outras ordens reservaram
+  // (o disponível fica negativo e aparece como falta em Reposição). A trava vale para reservas e demais saídas.
+  const realOutflow = input.type === 'consumo' || input.type === 'perda';
+  if (!realOutflow && newReserved.gt(newPhysical)) {
     throw new BusinessError(`Quantidade indisponível no lote ${lot.code}: disponível ${bal.available.toString()} ${u} (saldo ${bal.physical.toString()} − reservado ${bal.reserved.toString()}).`);
   }
   const mov: StockMovement = {

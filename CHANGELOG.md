@@ -2,6 +2,16 @@
 
 Formato: [versionamento semântico](docs/VERSIONAMENTO.md). Datas no padrão DD/MM/AAAA.
 
+## v1.31.1 — 14/12/2026
+
+### Concluir produção sem trava de material reservado
+- Ao mandar um pedido de **Acabamento/Inspeção para Produzidas**, o sistema não bloqueia mais com
+  “Quantidade indisponível no lote…” quando o consumo real usa filamento reservado para outras ordens.
+  Caso que motivou: lote L-0022 com saldo 600,46 g e 244 g reservados para outras ordens; a conclusão travava.
+- O consumo e as perdas da produção são baixados normalmente. Se invadirem reservas de outras ordens, o
+  disponível do lote fica negativo e o material aparece como **falta** em Reposição.
+- Continua bloqueado: consumir mais do que o saldo físico do lote e reservar acima do disponível.
+
 ## v1.31.0 — 16/11/2026
 
 ### Peça aprovada pelo cliente já entra no “a receber”

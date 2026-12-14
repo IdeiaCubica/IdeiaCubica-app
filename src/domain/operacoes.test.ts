@@ -229,6 +229,13 @@ describe('Estoque', () => {
     expect(() => reserve(db, lotId, 200, 'op-2')).toThrow(/indisponível/);
     expect(() => addMovement(db, { lotId, type: 'consumo', qty: 1001, ref: { kind: 'manual' }, key: 'k1' })).toThrow(/insuficiente/);
   });
+  it('consumo real pode usar material reservado por outra ordem (disponível fica negativo)', () => {
+    const lotId = buyCash().items[0].lotId;
+    reserve(db, lotId, 900, 'op-1');
+    addMovement(db, { lotId, type: 'consumo', qty: 300, ref: { kind: 'op', id: 'op-2' }, key: 'op:op-2:consumo' });
+    const b = lotBalance(db, lotId);
+    expect([b.physical, b.reserved, b.available].map(String)).toEqual(['700', '900', '-200']);
+  });
   it('mesma operação não baixa duas vezes (idempotência)', () => {
     const lotId = buyCash().items[0].lotId;
     addMovement(db, { lotId, type: 'consumo', qty: 10, ref: { kind: 'op', id: 'a' }, key: 'op:a:consumo' });

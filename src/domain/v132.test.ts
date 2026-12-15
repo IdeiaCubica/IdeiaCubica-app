@@ -222,3 +222,36 @@ describe('v1.34', () => {
     expect(msg).toContain('3x Chaveiro — cor: Azul');
   });
 });
+
+describe('v1.35', () => {
+  it('projeção: parcelas preenchem todas as datas, grade mês a mês e comparação com o sistema', async () => {
+    const { monthlyDates, saveProjection, projectionGrid, monthLabel } = await import('./projection');
+    expect(monthlyDates('2027-01-31', 3)).toEqual(['2027-01-31', '2027-02-28', '2027-03-31']);
+    saveProjection(db, { kind: 'despesa', description: 'Impressora', dates: monthlyDates('2026-11-10', 10), total: '5000' });
+    saveProjection(db, { kind: 'receita', description: 'Feira', dates: ['2026-12-20'], installment: '1200' });
+    expect(() => saveProjection(db, { kind: 'receita', description: 'Sem valor', dates: ['2026-12-01'] })).toThrow(/valor/);
+    const g = projectionGrid(db, '2026-11', 10, '2026-12-14');
+    expect(g.cols.map(monthLabel)).toEqual(['nov/26', 'dez/26', 'jan/27', 'fev/27', 'mar/27', 'abr/27', 'mai/27', 'jun/27', 'jul/27', 'ago/27']);
+    expect(g.despesas[0].e.installment).toBe('500');
+    expect(g.totalOut.map((v) => v.toString())).toEqual(Array(10).fill('500'));
+    expect(g.balance[1].toString()).toBe('700');
+    expect(g.accumulated[1].toString()).toBe('200');
+    expect(g.totals.balance.toString()).toBe('-3800');
+    expect(g.system[0]).not.toBeNull();
+    expect(g.system[2]).toBeNull(); // mês futuro: sem resultado do sistema
+  });
+
+  it('peça para catálogo: sem cliente, sem produção e sem conta a receber; serve de base', async () => {
+    const { copyQuoteItem } = await import('./quotes');
+    const cli = saveParty(db, { kind: 'cliente', name: 'Rui' });
+    const q = saveQuote(db, { name: 'Chaveiro base', customerId: cli.id, catalogPiece: true }, [{ name: 'Chaveiro', input: { ...emptyQuoteInput(db.settings), quantity: 10, channelId: ch, markupPct: '80', failureRatePct: '0', printHoursPerUnit: 0.2, materials: [{ materialId: fil, qtyPerUnit: 8 }] } }]);
+    expect([q.catalogPiece, q.customerId]).toEqual([true, undefined]);
+    const it = latestVersion(q).items[0];
+    setItemStatus(db, q.id, it.itemId, 'aprovado');
+    expect(approvalReceivable(db, it.itemId)).toBeUndefined();
+    expect(() => createOrdersFromQuote(db, q.id, [it.itemId], { dueDate: '2026-12-30' })).toThrow(/catálogo/);
+    const copy = copyQuoteItem(q, it.itemId, { qty: 30 });
+    const client = saveQuote(db, { name: 'Chaveiros do Rui', customerId: cli.id }, [copy]);
+    expect([client.catalogPiece, client.customerId, latestVersion(client).items[0].input.quantity]).toEqual([undefined, cli.id, 30]);
+  });
+});

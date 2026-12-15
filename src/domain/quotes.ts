@@ -211,7 +211,7 @@ export function withKitShares<T extends { input: QuoteInput }>(drafts: T[], kit:
  * Salva uma nova versão do orçamento com todas as peças. Peças em produção também podem
  * ser editadas (v1.33): o pedido segue a nova versão (use saveQuoteAndSync); não podem ser removidas.
  */
-export function saveQuote(db: DB, meta: { quoteId?: ID; name?: string; projectId?: ID; customerId?: ID; note?: string; refreshCosts?: boolean; deliveryKit?: QuoteDeliveryKit | null; internal?: boolean },
+export function saveQuote(db: DB, meta: { quoteId?: ID; name?: string; projectId?: ID; customerId?: ID; note?: string; refreshCosts?: boolean; deliveryKit?: QuoteDeliveryKit | null; internal?: boolean; catalogPiece?: boolean },
   draftsIn: QuoteItemDraft[], shipping?: QuoteShipping): Quote {
   assert(draftsIn.length > 0, 'Adicione ao menos uma peça ao orçamento.');
   if (meta.customerId) byId(db.parties, meta.customerId, 'Cliente');
@@ -268,6 +268,7 @@ export function saveQuote(db: DB, meta: { quoteId?: ID; name?: string; projectId
     compactQuoteImages(prev);
     Object.assign(prev, { name, projectId: meta.projectId ?? prev.projectId, customerId: meta.customerId });
     if (meta.internal !== undefined) { if (meta.internal) prev.internal = true; else delete prev.internal; }
+    if (prev.catalogPiece) prev.customerId = undefined;
     const keep = new Set(items.map((x) => x.itemId));
     prev.itemStatus = Object.fromEntries(Object.entries(prev.itemStatus ?? {}).filter(([k]) => keep.has(k)));
     refreshQuoteStatus(db, prev);
@@ -278,7 +279,7 @@ export function saveQuote(db: DB, meta: { quoteId?: ID; name?: string; projectId
   }
   const q: Quote = {
     id: newId(), number: nextCode(db, 'quote', 'ORC'), name, projectId: meta.projectId, customerId: meta.customerId,
-    status: 'rascunho', createdAt: nowISO(), versions: [version], itemStatus: {}, ...(meta.internal ? { internal: true } : {}),
+    status: 'rascunho', createdAt: nowISO(), versions: [version], itemStatus: {}, ...(meta.internal ? { internal: true } : {}), ...(meta.catalogPiece ? { catalogPiece: true, customerId: undefined } : {}),
   };
   db.quotes.push(q);
   audit(db, 'Orçamento criado', `${q.number} ${name} (${items.length} peça(s))`);

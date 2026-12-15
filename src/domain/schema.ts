@@ -82,6 +82,7 @@ export function createEmptyDB(): DB {
     sales: [],
     purgeStocks: [],
     purgeMoves: [],
+    projections: [],
     audit: [],
   };
   ensureCategorySiglas(db);

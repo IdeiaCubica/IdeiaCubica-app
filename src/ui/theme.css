@@ -542,3 +542,9 @@ details.params-details[open] > summary { border-bottom: 1px solid var(--border);
 .cat-icons button.on { box-shadow: inset 0 0 0 3px var(--ic-tecnologia); background: rgb(0 120 200 / 0.08); }
 .cat-icons button:focus-visible { outline: 2px solid var(--ic-tecnologia); }
 .start-option.on { box-shadow: inset 0 0 0 3px var(--ic-tecnologia); }
+
+/* Projeção financeira (v1.35) */
+.tbl.projection th, .tbl.projection td { white-space: nowrap; }
+.tbl.projection td:nth-child(2) { white-space: normal; min-width: 200px; }
+.tbl.projection .group-row td { background: var(--surface-2, #f4f1ea); }
+.tbl.projection tr.tot td { border-top: 1px solid var(--border, #ddd); }

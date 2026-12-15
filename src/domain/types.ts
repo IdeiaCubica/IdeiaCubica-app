@@ -557,6 +557,8 @@ export interface Quote {
   sentAt?: ISODateTime;
   /** Peças de uso próprio (v1.33): não geram conta a receber; ao produzir, só consomem material. */
   internal?: boolean;
+  /** Peça para catálogo (v1.35): levantamento de custo sem cliente, base para orçamentos de clientes. */
+  catalogPiece?: boolean;
   /** Concluído pelo usuário (v1.32): peças entregues e pagas; o que estava em aberto foi baixado como recebido. */
   closed?: { at: ISODateTime; date: ISODate; accountId?: ID; note?: string };
 }
@@ -753,6 +755,20 @@ export interface Settlement {
   reversed?: { at: ISODateTime; reason: string };
 }
 
+/** Lançamento manual da projeção financeira (v1.35): uma receita ou despesa com uma ou várias datas (parcelas). */
+export interface ProjectionEntry {
+  id: ID;
+  kind: 'receita' | 'despesa';
+  description: string;
+  /** Valor total (informativo: a projeção usa a parcela em cada data). */
+  total: DecStr;
+  /** Valor de cada parcela (entra em cada data). */
+  installment: DecStr;
+  dates: ISODate[];
+  note?: string;
+  createdAt: ISODateTime;
+}
+
 export interface FinTitle {
   id: ID;
   direction: 'in' | 'out';
@@ -855,5 +871,7 @@ export interface DB {
   sales: Sale[];
   purgeStocks: PurgeStock[];
   purgeMoves: PurgeMove[];
+  /** Projeção financeira manual (v1.35). */
+  projections: ProjectionEntry[];
   audit: AuditEntry[];
 }

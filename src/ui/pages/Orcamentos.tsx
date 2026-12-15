@@ -45,6 +45,8 @@ const STATUS_BADGE: Record<CompStatus, { label: string; tone: Tone }> = {
 type ListTab = 'clientes' | 'lista' | 'pecas' | 'aprovados' | 'internas';
 
 export function Orcamentos({ param }: { param?: string }) {
+  if (param === 'novo-catalogo') return <QuoteEditor key={param} catalogPiece />;
+  if (param?.startsWith('novo-de-')) return <QuoteEditor key={param} baseQuoteId={param.slice(8)} />;
   if (param && param !== 'lista' && param !== 'pecas' && param !== 'aprovados' && param !== 'internas') return <QuoteEditor key={param} quoteId={param === 'novo' ? undefined : param} />;
   return <QuoteList tab={(param as ListTab) || 'clientes'} />;
 }
@@ -64,12 +66,12 @@ function QuoteList({ tab }: { tab: ListTab }) {
   const [q, setQ] = useState('');
   const customer = (id?: string) => db.parties.find((p) => p.id === id)?.name;
   const match = (s: string) => !q.trim() || s.toLowerCase().includes(q.trim().toLowerCase());
-  const internals = [...db.quotes].reverse().filter((x) => x.internal)
+  const internals = [...db.quotes].reverse().filter((x) => x.internal && !x.catalogPiece)
     .filter((x) => match(`${x.number} ${x.name} ${quoteItems(x).map((i) => i.name).join(' ')}`));
-  const rows = [...db.quotes].reverse().filter((x) => !x.internal)
+  const rows = [...db.quotes].reverse().filter((x) => !x.internal && !x.catalogPiece)
     .filter((x) => !statuses.length || statuses.includes(x.status))
     .filter((x) => match(`${x.number} ${x.name} ${customer(x.customerId) ?? ''} ${quoteItems(x).map((i) => i.name).join(' ')}`));
-  const pieces = [...db.quotes].reverse().filter((x) => !x.internal).flatMap((x) => quoteItems(x).map((it) => ({ quote: x, it, state: itemState(db, x, it.itemId) })))
+  const pieces = [...db.quotes].reverse().filter((x) => !x.internal && !x.catalogPiece).flatMap((x) => quoteItems(x).map((it) => ({ quote: x, it, state: itemState(db, x, it.itemId) })))
     .filter((r) => match(`${r.quote.number} ${r.it.name} ${customer(r.quote.customerId) ?? ''}`));
   const approvedStates: ItemState[] = ['aprovado', 'producao', 'produzido', 'separado'];
   const approved = pieces.filter((r) => approvedStates.includes(r.state));
@@ -88,7 +90,7 @@ function QuoteList({ tab }: { tab: ListTab }) {
         { id: 'lista', label: 'Por orçamento', count: db.quotes.length || undefined },
         { id: 'pecas', label: 'Por peça', count: pieces.length || undefined },
         { id: 'aprovados', label: 'Aprovados', count: approved.length || undefined },
-        { id: 'internas', label: 'Peças internas', count: db.quotes.filter((x) => x.internal).length || undefined },
+        { id: 'internas', label: 'Peças internas', count: db.quotes.filter((x) => x.internal && !x.catalogPiece).length || undefined },
       ]} />
       {db.quotes.length === 0 ? (
         <div className="card"><Empty title="Nenhum orçamento ainda" text="Informe cliente, peças, filamento, peso e tempo: o sistema calcula custo, R$/h e o valor para o cliente." action={<button className="btn primary" onClick={() => navigate('orcamentos/novo')}>Criar o primeiro orçamento</button>} /></div>
@@ -388,11 +390,14 @@ const newDraft = (db: DB): DraftItem => {
 const draftsOf = (q: Quote): DraftItem[] => latestVersion(q).items.map((it) => ({
   itemId: it.itemId, name: it.name, image: it.image ?? null, input: { overrides: {}, ...structuredClone(it.input) }, finishedGoodId: it.finishedGoodId,
 }));
-function QuoteEditor({ quoteId }: { quoteId?: string }) {
+function QuoteEditor({ quoteId, catalogPiece: newCatalogPiece, baseQuoteId }: { quoteId?: string; catalogPiece?: boolean; baseQuoteId?: string }) {
   const { db, run, toast } = useStore();
   const [confirm, confirmEl] = useConfirm();
   const quote = quoteId ? db.quotes.find((q) => q.id === quoteId) : undefined;
-  const [items, setItems] = useState<DraftItem[]>(() => (quote ? draftsOf(quote) : [newDraft(db)]));
+  // v1.35: orçamento de cliente a partir de uma Peça para catálogo (copia as peças como modelos novos).
+  const base = baseQuoteId ? db.quotes.find((q) => q.id === baseQuoteId) : undefined;
+  const isCatalogPiece = !!(quote?.catalogPiece || newCatalogPiece);
+  const [items, setItems] = useState<DraftItem[]>(() => (quote ? draftsOf(quote) : base ? quoteItems(base).map((it) => copyQuoteItem(base, it.itemId)) : [newDraft(db)]));
   const [active, setActive] = useState(0);
   const [shipping, setShipping] = useState<QuoteShipping>(() => (quote ? latestVersion(quote).shipping ?? quoteShipping(db, latestVersion(quote).items[0].input) : shippingDefaults(db.settings)));
   const [meta, setMeta] = useState({ title: quote && quote.name !== latestVersion(quote).items[0]?.name ? quote.name : '', customerId: quote?.customerId ?? '', note: '', internal: !!quote?.internal });
@@ -405,7 +410,7 @@ function QuoteEditor({ quoteId }: { quoteId?: string }) {
   const [copyingPiece, setCopyingPiece] = useState(false);
   const [addingCatalog, setAddingCatalog] = useState(false);
   // Novo orçamento começa sem modelo: o usuário escolhe "Criar nova peça", "Peça de outro orçamento" ou "Peça do estoque".
-  const [blankStart, setBlankStart] = useState(!quote);
+  const [blankStart, setBlankStart] = useState(!quote && !base && !newCatalogPiece);
   const isPristine = (it: DraftItem) => !it.itemId && !it.name.trim() && !it.finishedGoodId && !it.image
     && it.input.materials.every((m) => !m.qtyPerUnit) && !it.input.printHoursPerUnit && !it.input.extras.length;
   const idx = Math.min(active, items.length - 1);
@@ -462,7 +467,7 @@ function QuoteEditor({ quoteId }: { quoteId?: string }) {
 
   if (quoteId && !quote) return <Empty title="Orçamento não encontrado" action={<button className="btn secondary" onClick={() => navigate('orcamentos')}>Voltar</button>} />;
 
-  const save = () => run((d) => saveQuoteAndSync(d, { quoteId: quote?.id, name: meta.title || undefined, customerId: meta.customerId || undefined, note: meta.note || (refreshCosts && stale.length ? 'Custos atualizados' : undefined), projectId: quote?.projectId, refreshCosts, deliveryKit: kit, internal: meta.internal },
+  const save = () => run((d) => saveQuoteAndSync(d, { quoteId: quote?.id, name: meta.title || undefined, customerId: meta.customerId || undefined, note: meta.note || (refreshCosts && stale.length ? 'Custos atualizados' : undefined), projectId: quote?.projectId, refreshCosts, deliveryKit: kit, internal: meta.internal, catalogPiece: isCatalogPiece || undefined },
     items.map((it) => ({ itemId: it.itemId, name: it.name, image: it.image, input: it.input, finishedGoodId: it.finishedGoodId })), shipping),
     quote ? 'Orçamento atualizado (nova versão salva; as anteriores ficam no histórico).' : 'Orçamento criado.')
     .then((r) => {
@@ -525,24 +530,25 @@ function QuoteEditor({ quoteId }: { quoteId?: string }) {
 
   const ev = evaluation.ev;
   const sanity = quoteSanity(db, input, params, ev);
-  const title = meta.title || items[0]?.name || 'Novo orçamento';
+  const title = meta.title || items[0]?.name || (isCatalogPiece ? 'Nova peça para catálogo' : 'Novo orçamento');
   const producible = quote ? items.filter((it) => it.itemId && !it.finishedGoodId && ['aberto', 'aprovado'].includes(stateOf(it))) : [];
   const curState = stateOf(cur);
   const curOrder = quote && cur.itemId ? itemOrder(db, quote, cur.itemId) : undefined;
   return (
     <>
       {closing && quote && <CloseQuoteDialog quoteId={quote.id} onClose={() => setClosing(false)} />}
-      <PageHead eyebrow={quote ? `Orçamento ${quote.number} · versão ${quote.versions.length} · ${items.length} peça(s)` : 'Novo orçamento'} title={title}
+      <PageHead eyebrow={`${isCatalogPiece ? 'Peça para catálogo' : 'Orçamento'}${quote ? ` ${quote.number} · versão ${quote.versions.length} · ${items.length} peça(s)` : isCatalogPiece ? ' · nova' : base ? ` · novo, a partir de ${base.number}` : ' · novo'}`} title={title}
         actions={<>
-          <button className="btn ghost" onClick={() => navigate('orcamentos')}>Voltar</button>
+          <button className="btn ghost" onClick={() => navigate(isCatalogPiece ? 'cadastros/pecas-catalogo' : 'orcamentos')}>Voltar</button>
           {quote && <button className="btn ghost danger-text" onClick={remove}>Excluir</button>}
           {quote && <Badge tone={QUOTE_STATUS[quote.status].tone}>{QUOTE_STATUS[quote.status].label}</Badge>}
-          {quote && (quote.status === 'rascunho' || quote.status === 'enviado') && <button className="btn ghost" onClick={() => run((d) => setQuoteStatus(d, quote.id, quote.status === 'enviado' ? 'rascunho' : 'enviado'), 'Situação atualizada.')}>{quote.status === 'enviado' ? 'Voltar para rascunho' : 'Marcar como enviado'}</button>}
-          {quote && !quote.closed && quote.status !== 'recusado' && quote.status !== 'concluido' && <button className="btn secondary" onClick={() => (unsavedAll ? toast('warning', 'Salve as alterações antes de concluir.') : setClosing(true))}>Concluir orçamento</button>}
+          {quote && !isCatalogPiece && (quote.status === 'rascunho' || quote.status === 'enviado') && <button className="btn ghost" onClick={() => run((d) => setQuoteStatus(d, quote.id, quote.status === 'enviado' ? 'rascunho' : 'enviado'), 'Situação atualizada.')}>{quote.status === 'enviado' ? 'Voltar para rascunho' : 'Marcar como enviado'}</button>}
+          {quote && !isCatalogPiece && !quote.closed && quote.status !== 'recusado' && quote.status !== 'concluido' && <button className="btn secondary" onClick={() => (unsavedAll ? toast('warning', 'Salve as alterações antes de concluir.') : setClosing(true))}>Concluir orçamento</button>}
           {quote?.closed && <button className="btn ghost" onClick={() => run((d) => reopenQuote(d, quote.id), 'Conclusão desfeita. As vendas registradas continuam em Vendas.')}>Desfazer conclusão</button>}
           {quote && <button className="btn secondary" onClick={() => (unsavedAll ? toast('warning', 'Salve as alterações antes de duplicar (a cópia usa a versão salva).') : setDuplicating(true))}>Duplicar orçamento</button>}
-          {quote && <button className="btn secondary" onClick={() => setExporting(true)}>Orçamento para o cliente</button>}
-          {quote && <button className="btn navy" onClick={() => (unsavedAll ? toast('warning', 'Salve as alterações antes de enviar para produção.') : setProducing(true))} disabled={producible.length === 0}>Enviar para produção</button>}
+          {quote && isCatalogPiece && <button className="btn navy" onClick={() => (unsavedAll ? toast('warning', 'Salve as alterações antes de usar a peça.') : navigate(`orcamentos/novo-de-${quote.id}`))}>Criar orçamento de cliente com esta peça</button>}
+          {quote && !isCatalogPiece && <button className="btn secondary" onClick={() => setExporting(true)}>Orçamento para o cliente</button>}
+          {quote && !isCatalogPiece && <button className="btn navy" onClick={() => (unsavedAll ? toast('warning', 'Salve as alterações antes de enviar para produção.') : setProducing(true))} disabled={producible.length === 0}>Enviar para produção</button>}
           <button className="btn primary" onClick={save}>{quote ? 'Salvar alterações' : 'Salvar orçamento'}</button>
         </>} />
 
@@ -566,7 +572,13 @@ function QuoteEditor({ quoteId }: { quoteId?: string }) {
 
       <div className="split">
         <div className="stack">
-          {/* 1. Cliente */}
+          {isCatalogPiece && <Alert tone="info" title="Peça para catálogo (sem cliente)">
+            Levantamento de custo da peça, igual a um orçamento, mas sem cliente: não vai para produção nem gera conta a receber.
+            Use como base em <b>Criar orçamento de cliente com esta peça</b> ou em “Peça de outro orçamento”. Fica em Cadastros → Peças para catálogo.
+          </Alert>}
+          {isCatalogPiece ? <Section title="1. Peça para catálogo">
+            <TextField label="Nome (opcional)" value={meta.title} onChange={(v) => setMeta((m) => ({ ...m, title: v }))} placeholder={items[0]?.name || 'Ex.: Chaveiro personalizado'} hint="Vazio = nome da primeira peça" />
+          </Section> :
           <Section title="1. Cliente" collapsible="cliente" summary={`${db.parties.find((p) => p.id === meta.customerId)?.name ?? 'Cliente não informado'}${meta.title ? ` · ${meta.title}` : ''}`}>
             <div className="grid g2">
               <Field label="Cliente">
@@ -578,7 +590,7 @@ function QuoteEditor({ quoteId }: { quoteId?: string }) {
               </Field>
               <TextField label="Nome do orçamento (opcional)" value={meta.title} onChange={(v) => setMeta((m) => ({ ...m, title: v }))} placeholder={items[0]?.name || 'Ex.: Lembrancinhas do aniversário'} hint="Vazio = nome da primeira peça" />
             </div>
-          </Section>
+          </Section>}
 
           {meta.internal && !blankStart && <Alert tone="info" title="Peça de uso próprio (interna)">
             Não gera conta a receber nem venda. Ao enviar para produção vira uma produção <b>interna</b>: só consome o material e sai do quadro como usada.
@@ -958,6 +970,7 @@ function QuotePieceDialog({ excludeQuoteId, onClose, onAdd }: { excludeQuoteId?:
   const [qty, setQty] = useState<string | null>(null);
   const customer = (id?: string) => db.parties.find((p) => p.id === id)?.name;
   const rows = [...db.quotes].reverse().filter((x) => x.id !== excludeQuoteId)
+    .sort((a, b) => Number(!!b.catalogPiece) - Number(!!a.catalogPiece))
     .flatMap((x) => quoteItems(x).map((it) => ({ quote: x, it })))
     .filter((r) => !q.trim() || `${r.quote.number} ${r.quote.name} ${r.it.name} ${customer(r.quote.customerId) ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()));
   const sel = rows.find((r) => `${r.quote.id}|${r.it.itemId}` === key);
@@ -981,7 +994,7 @@ function QuotePieceDialog({ excludeQuoteId, onClose, onAdd }: { excludeQuoteId?:
               <td><input type="radio" name="peca-origem" aria-label={`Escolher ${r.it.name} de ${r.quote.number}`} checked={k === key} onChange={() => { setKey(k); setQty(String(r.it.input.quantity)); }} /></td>
               <td><div className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>{r.it.image ? <img src={r.it.image} alt="" className="kb-thumb" /> : null}<div><b>{r.it.name}</b>{formatDimensions(r.it.input.dimensionsCm) && <div className="muted small">{formatDimensions(r.it.input.dimensionsCm)}</div>}</div></div></td>
               <td><span className="mono">{r.quote.number}</span><div className="muted small">{r.quote.name}</div></td>
-              <td>{customer(r.quote.customerId) ?? <span className="muted">—</span>}</td>
+              <td>{r.quote.catalogPiece ? <Badge tone="info">Peça para catálogo</Badge> : customer(r.quote.customerId) ?? <span className="muted">—</span>}</td>
               <td className="num">{r.it.input.quantity}</td>
               <td className="num">{fmtBRL(r.it.summary.unitPrice)}</td>
             </tr>); })}

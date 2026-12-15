@@ -92,6 +92,7 @@ function nextSequence(db: DB): number {
  */
 export function createOrdersFromQuote(db: DB, quoteId: ID, itemIds: ID[], opts: { dueDate: string; printerId?: ID; responsible?: string; notes?: string; purpose?: 'pedido' | 'estoque' | 'interno' }): ProductionOrder[] {
   const q = byId(db.quotes, quoteId, 'Orçamento');
+  assert(!q.catalogPiece, 'Peça para catálogo não vai para produção: crie um orçamento de cliente a partir dela.');
   assert(itemIds.length > 0, 'Escolha ao menos uma peça para produzir.');
   // v1.28: o usuário define se a produção é VENDA (pedido do cliente: vai para Vendas e Contas a receber) ou ESTOQUE.
   // v1.33: orçamento de uso próprio = produção INTERNA (só consome material; sem conta a receber nem estoque de peças).

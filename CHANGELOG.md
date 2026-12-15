@@ -2,6 +2,23 @@
 
 Formato: [versionamento semântico](docs/VERSIONAMENTO.md). Datas no padrão DD/MM/AAAA.
 
+## v1.35.0 — 14/12/2026
+
+### Financeiro → Projeção
+- Nova aba **Projeção**, no formato da planilha: receitas e despesas previstas lançadas à mão com **Data**,
+  **Descrição**, **Valor total** e **Valor da parcela**. Com mais de uma parcela, o sistema **preenche todas as
+  datas** mês a mês (cada uma pode ser ajustada); informe o total ou a parcela, o outro é calculado.
+- Colunas por mês (ex.: nov/26 … ago/27; escolha o primeiro mês e quantos meses), total no período,
+  **total de receitas, de despesas, saldo projetado e saldo acumulado**.
+- **Comparação com o sistema**: resultado da empresa do mês (gerencial, nos meses já iniciados), a diferença
+  projeção − resultado e as contas em aberto (a receber − a pagar) por vencimento. A projeção não lança nada no financeiro.
+
+### Cadastros → Peças para catálogo
+- Levantamento de custo de uma peça **montado como um orçamento normal, mas sem cliente** (filamento, peso,
+  tempo, complementos, preço). Não vai para produção nem gera conta a receber.
+- **Criar orçamento** abre um orçamento de cliente já com as peças (como modelos novos); elas também aparecem
+  primeiro em “Peça de outro orçamento”, marcadas como *Peça para catálogo*.
+
 ## v1.34.0 — 14/12/2026
 
 ### Orçamento para o cliente: Pix em destaque

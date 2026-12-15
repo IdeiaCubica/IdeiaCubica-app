@@ -5,7 +5,7 @@ import type { AddressParts, Category, DB, DeliveryKit, Material, NamedItem, Part
 import { AddressFields } from '../components/AddressFields';
 import { deleteMaterial, deleteNamed, materialLabel, materialUsage, namedUsage, nextMaterialCode, normalizeSigla, priceHistory, saveCategory, saveMaterial, saveNamed, saveParty, suggestSigla, type NamedList } from '../../domain/catalog';
 import { lotBalance, materialBalance, reorderAnalysis } from '../../domain/inventory';
-import { materialCostPolicy } from '../../domain/quotes';
+import { deleteQuote, latestVersion, materialCostPolicy, quoteItems, quoteTotal } from '../../domain/quotes';
 import { correctLot, purchaseEditBlock, unusualUnitCost } from '../../domain/purchases';
 import { deleteDeliveryKit, kitUnitCost, saveDeliveryKit } from '../../domain/deliveryKits';
 import { filamentTemplateCsv, importFilaments, previewFilamentImport } from '../../domain/filamentImport';
@@ -14,7 +14,7 @@ import { D, Decimal, fmtBRL, fmtNum, parseBR, toInputBR } from '../../domain/mon
 import { perGramToPerKg, perKgToPerGram } from '../../domain/conversions';
 import { Alert, Badge, Check, Combobox, DataTable, Empty, Field, Modal, NumField, PageHead, SelectField, Tabs, TextArea, TextField, dec, num, useConfirm, useForm } from '../components/ui';
 
-type Tab = 'materiais' | 'kits' | 'clientes' | 'fornecedores' | 'marcas' | 'fabricantes';
+type Tab = 'materiais' | 'kits' | 'pecas-catalogo' | 'clientes' | 'fornecedores' | 'marcas' | 'fabricantes';
 export const FILAMENT_TYPES = ['PLA', 'PLA Silk', 'PLA Matte', 'PETG', 'ABS', 'ASA', 'TPU', 'PC', 'Nylon', 'Outro'];
 
 export function Cadastros({ param }: { param?: string }) {
@@ -26,6 +26,7 @@ export function Cadastros({ param }: { param?: string }) {
       <Tabs<Tab> value={tab} onChange={(t) => navigate(`cadastros/${t}`)} tabs={[
         { id: 'materiais', label: 'Materiais', count: db.materials.length },
         { id: 'kits', label: 'Kits de entrega', count: db.deliveryKits.length || undefined },
+        { id: 'pecas-catalogo', label: 'Peças para catálogo', count: db.quotes.filter((q) => q.catalogPiece).length || undefined },
         { id: 'clientes', label: 'Clientes', count: db.parties.filter((p) => p.kind === 'cliente').length },
         { id: 'fornecedores', label: 'Fornecedores', count: db.parties.filter((p) => p.kind === 'fornecedor').length },
         { id: 'marcas', label: 'Marcas', count: db.brands.length },
@@ -33,11 +34,52 @@ export function Cadastros({ param }: { param?: string }) {
       ]} />
       {tab === 'materiais' && <Materiais />}
       {tab === 'kits' && <DeliveryKits />}
+      {tab === 'pecas-catalogo' && <CatalogPieces />}
       {tab === 'clientes' && <Parties kind="cliente" />}
       {tab === 'fornecedores' && <Parties kind="fornecedor" />}
       {tab === 'marcas' && <NamedListManager list="brands" title="Marcas" singular="marca" usedIn="materiais" />}
       {tab === 'fabricantes' && <NamedListManager list="manufacturers" title="Fabricantes" singular="fabricante" usedIn="materiais" />}
     </>
+  );
+}
+
+/**
+ * Peças para catálogo (v1.35): levantamento de custo de uma peça, montado como um orçamento normal, sem cliente.
+ * Serve de base para orçamentos de clientes ("Criar orçamento" copia as peças) e para o catálogo.
+ */
+function CatalogPieces() {
+  const { db, run } = useStore();
+  const [confirm, confirmEl] = useConfirm();
+  const rows = [...db.quotes].reverse().filter((q) => q.catalogPiece).map((q) => {
+    const t = quoteTotal(db, q, quoteItems(q).map((i) => i.itemId));
+    const first = latestVersion(q).items[0];
+    return { q, t, first };
+  });
+  return (
+    <div className="stack">
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <p className="muted small" style={{ margin: 0, maxWidth: 760 }}>Monte o custo da peça igual a um orçamento (filamento, peso, tempo, complementos e preço), sem cliente. Depois use como base: <b>Criar orçamento</b> abre um orçamento de cliente já com as peças, ou escolha em “Peça de outro orçamento”.</p>
+        <button className="btn primary" onClick={() => navigate('orcamentos/novo-catalogo')}>+ Nova peça para catálogo</button>
+      </div>
+      <div className="card">
+        <DataTable rows={rows} rowKey={(r) => r.q.id} search={(r) => `${r.q.number} ${r.q.name} ${quoteItems(r.q).map((i) => i.name).join(' ')}`}
+          empty={<Empty title="Nenhuma peça para catálogo" text="Crie o levantamento de custo de uma peça para usar como base nos orçamentos." action={<button className="btn primary" onClick={() => navigate('orcamentos/novo-catalogo')}>Nova peça para catálogo</button>} />}
+          columns={[
+            { key: 'p', header: 'Peça', render: (r) => <div className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>{r.first?.image ? <img src={r.first.image} alt="" className="kb-thumb" /> : null}<div><b>{r.q.name}</b><div className="muted small mono">{r.q.number} · versão {r.q.versions.length}{r.t.count > 1 ? ` · ${r.t.count} peças` : ''}</div></div></div>, sort: (r) => r.q.name },
+            { key: 'qt', header: 'Qtd.', num: true, render: (r) => r.t.pieces },
+            { key: 'c', header: 'Custo', num: true, render: (r) => fmtBRL(r.t.cost), sort: (r) => r.t.cost.toNumber() },
+            { key: 'v', header: 'Preço', num: true, render: (r) => (r.t.pending ? <span className="muted">a completar</span> : fmtBRL(r.t.price)), sort: (r) => r.t.price.toNumber() },
+            { key: 'u', header: 'Por peça', num: true, render: (r) => (r.t.pieces && !r.t.pending ? fmtBRL(r.t.price.div(r.t.pieces)) : '—') },
+            { key: 'r', header: 'Resultado', num: true, render: (r) => fmtBRL(r.t.result) },
+            { key: 'a', header: '', render: (r) => <span className="row" style={{ gap: 4, flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
+              <button className="btn secondary sm" onClick={() => navigate(`orcamentos/novo-de-${r.q.id}`)}>Criar orçamento</button>
+              <button className="btn ghost sm" onClick={() => navigate(`orcamentos/${r.q.id}`)}>Abrir</button>
+              <button className="btn ghost sm danger-text" onClick={async () => { const why = await confirm({ title: 'Excluir peça para catálogo?', text: `${r.q.name} (${r.q.number}). Os orçamentos criados a partir dela não mudam.`, danger: true, confirmLabel: 'Excluir', reasonLabel: 'Motivo' }); if (why !== null) run((d) => deleteQuote(d, r.q.id, why), 'Peça para catálogo excluída.'); }}>Excluir</button>
+            </span> },
+          ]} />
+      </div>
+      {confirmEl}
+    </div>
   );
 }
 

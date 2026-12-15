@@ -13,12 +13,13 @@ import { D, Decimal, ZERO, cents, fmtBRL, fmtPct, parseBR, sum } from '../../dom
 import { orderReceivable, pendingAllocationReceivables, pendingApprovalReceivables, pendingOrderReceivables, provisionOrderReceivables, saleFreightDefault } from '../../domain/orderReceivables';
 /** Frete para o campo do formulário (vazio = sem frete). */
 const brFreight = (d: Decimal) => (d.isZero() ? '' : d.toFixed(2).replace('.', ','));
+import { Projecao } from './Projecao';
 import { Alert, Badge, Check, Combobox, DataTable, DateField, Empty, Field, Kpi, Modal, NumField, PageHead, SelectField, Tabs, TextArea, TextField, dec, num, useConfirm, useForm, type Tone } from '../components/ui';
 import { NATURE_LABEL } from './Configuracoes';
 import { Extrato, ExtratoTotal, Fechamento } from './RelatoriosFinanceiros';
 import { purgeResult } from '../../domain/purges';
 
-type Tab = 'painel' | 'extrato' | 'total' | 'fechamento' | 'titulos' | 'vendas' | 'resultado';
+type Tab = 'painel' | 'extrato' | 'total' | 'fechamento' | 'projecao' | 'titulos' | 'vendas' | 'resultado';
 
 const monthRange = (ym: string) => {
   const [y, m] = ym.split('-').map(Number);
@@ -40,7 +41,7 @@ export function Financeiro({ param }: { param?: string }) {
         actions={<><button className="btn secondary" onClick={() => setManual(true)}>Novo lançamento</button><button className="btn primary" onClick={() => setSelling(true)}>Registrar venda</button></>} />
       {db.accounts.length === 0 && <div style={{ marginBottom: 16 }}><Alert tone="warning" title="Nenhuma conta financeira">Cadastre ao menos uma conta em <a href="#/config/contas">Configurações → Contas financeiras</a> para registrar pagamentos e recebimentos.</Alert></div>}
       <Tabs<Tab> value={tab} onChange={(t) => navigate(`financeiro/${t}`)} tabs={[
-        { id: 'painel', label: 'Painel' }, { id: 'extrato', label: 'Extrato' }, { id: 'total', label: 'Extrato total' }, { id: 'fechamento', label: 'Fechamento mensal' },
+        { id: 'painel', label: 'Painel' }, { id: 'extrato', label: 'Extrato' }, { id: 'total', label: 'Extrato total' }, { id: 'fechamento', label: 'Fechamento mensal' }, { id: 'projecao', label: 'Projeção' },
         { id: 'titulos', label: 'Contas a pagar e receber', count: overdue || undefined },
         { id: 'vendas', label: 'Vendas', count: db.sales.length }, { id: 'resultado', label: 'Resultado por produto' },
       ]} />
@@ -48,6 +49,7 @@ export function Financeiro({ param }: { param?: string }) {
       {tab === 'extrato' && <Extrato />}
       {tab === 'total' && <ExtratoTotal />}
       {tab === 'fechamento' && <Fechamento />}
+      {tab === 'projecao' && <Projecao />}
       {tab === 'titulos' && <Titulos />}
       {tab === 'vendas' && <SalesList onNew={() => setSelling(true)} />}
       {tab === 'resultado' && <Resultado />}

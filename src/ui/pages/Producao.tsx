@@ -22,13 +22,13 @@ import { Alert, Badge, Check, Combobox, DataTable, DateField, Empty, Field, Kpi,
 import { QUOTE_STATUS } from './Orcamentos';
 import { SaleForm, TitleModal } from './Financeiro';
 import { DESTINATION_SINCE, orderPayment } from '../../domain/orderReceivables';
-import { measuredFilamentTotal, orderFilamentColors, orderPurgeReport, orderResult, plannedFilamentPerUnit, recordMeasurement, type ResultColumn } from '../../domain/medicao';
+import { measuredConsumption, measuredFilamentTotal, orderFilamentColors, orderPurgeReport, orderResult, plannedFilamentPerUnit, recordMeasurement, type ResultColumn } from '../../domain/medicao';
 
 type Tab = 'quadro' | 'pedidos' | 'estoque' | 'ordens' | 'projetos';
 const STATUS_TONE: Record<OrderStatus, Tone> = {
   planejada: 'neutral', aguardando_material: 'error', pronta: 'info', em_producao: 'primary', aguardando_acabamento: 'warning', em_inspecao: 'warning', concluida: 'success', cancelada: 'neutral',
 };
-const PURPOSE_LABEL = { pedido: 'Pedido', estoque: 'Estoque' } as const;
+const PURPOSE_LABEL = { pedido: 'Pedido', estoque: 'Estoque', interno: 'Uso próprio' } as const;
 const purposeOf = (o: ProductionOrder) => o.purpose ?? 'pedido';
 
 export function Producao({ param }: { param?: string }) {
@@ -272,7 +272,7 @@ function KanbanCard({ order: o, dragging, nextLabel, onAdvance, onDragStart, onD
           {image && <img src={image} alt="" className="kb-thumb" />}
           <div>
             <b>{o.description}</b>
-            <div className="small muted">{customer ? customer.name : purposeOf(o) === 'estoque' ? 'Para pronta-entrega' : 'Sem cliente'}</div>
+            <div className="small muted">{customer ? customer.name : purposeOf(o) === 'estoque' ? 'Para pronta-entrega' : purposeOf(o) === 'interno' ? 'Peça interna (uso próprio)' : 'Sem cliente'}</div>
           </div>
         </div>
         <div className="kb-meta small">
@@ -685,14 +685,11 @@ function MeasureDialog({ order, to, onClose, onDone }: { order: ProductionOrder;
   const [w, setW] = useState(br(order.measured?.pieceWeightG));
   // Purga por cor (v1.29): uma linha por cor de filamento do pedido; dá para acrescentar outra cor.
   const [purges, setPurges] = useState<{ color: string; materialId?: string; g: string }[]>(() => {
+    // v1.33: só os filamentos do pedido (insumos do orçamento) — a purga baixa exatamente esses insumos.
     const saved = order.measured?.purges;
     const colors = orderFilamentColors(db, order);
-    const rows: { color: string; materialId?: string; g: string }[] = colors.map((c) => ({ color: c.color, materialId: c.materialId, g: br(saved?.find((p) => p.color.toLowerCase() === c.color.toLowerCase())?.g) }));
-    for (const p of saved ?? []) if (!rows.some((r) => r.color.toLowerCase() === p.color.toLowerCase())) rows.push({ color: p.color, materialId: p.materialId, g: br(p.g) });
-    if (!rows.length) rows.push({ color: '', g: br(order.measured?.purgeG) });
-    return rows;
+    return colors.map((c) => ({ color: c.color, materialId: c.materialId, g: br(saved?.find((p) => p.materialId === c.materialId || p.color.toLowerCase() === c.color.toLowerCase())?.g) }));
   });
-  const colorOptions = [...new Set([...db.purgeStocks.map((p) => p.color), ...db.materials.filter((m) => m.filament?.color).map((m) => m.filament!.color!)])];
   const purgeTotal = purges.reduce((s, p) => s + (num(p.g) ?? 0), 0);
   const [skip, setSkip] = useState(false);
   const weight = num(w);
@@ -714,20 +711,17 @@ function MeasureDialog({ order, to, onClose, onDone }: { order: ProductionOrder;
           <NumField label="Peso real de 1 peça" suffix="g" value={w} onChange={setW} hint={planned ? `Previsto no orçamento: ${fmtNum(planned)} g por peça` : 'Pese uma peça pronta, sem suportes'} />
           <p className="section-title" style={{ margin: 0 }}>Purga / descarte do lote inteiro, por cor</p>
           <p className="small muted" style={{ margin: 0 }}>Torre de purga, “poop”, saia/brim e suportes descartados — de todas as peças juntas, separado por cor. Vazio = 0. Cada cor entra no estoque de Purgas.</p>
-          <datalist id="purge-colors">{colorOptions.map((c) => <option key={c} value={c} />)}</datalist>
-          {purges.map((p, i) => (
-            <div key={i} className="grid g3" style={{ alignItems: 'end' }}>
-              <Field label={`Cor ${purges.length > 1 ? i + 1 : ''}`.trim()}>
-                <input list="purge-colors" value={p.color} onChange={(e) => setP(i, { color: e.target.value })} placeholder="Ex.: Azul" aria-label={`Cor da purga ${i + 1}`} />
-              </Field>
-              <NumField label="Purga desta cor" suffix="g" value={p.g} onChange={(v) => setP(i, { g: v })} />
-              {purges.length > 1 ? <button type="button" className="btn ghost sm" onClick={() => setPurges((r) => r.filter((_, k) => k !== i))} aria-label={`Remover cor ${i + 1}`}>✕ Remover cor</button> : <span />}
-            </div>
-          ))}
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <button type="button" className="btn secondary sm" onClick={() => setPurges((r) => [...r, { color: '', g: '' }])}>+ Outra cor</button>
-            <span className="small">Purga total do lote: <b>{fmtNum(purgeTotal)} g</b></span>
-          </div>
+          {purges.length === 0 && <p className="small muted" style={{ margin: 0 }}>Este pedido não tem filamento com cor cadastrada no orçamento: não há purga para informar.</p>}
+          {purges.map((p, i) => {
+            const mat = db.materials.find((m) => m.id === p.materialId);
+            return (
+              <div key={p.materialId ?? i} className="grid g2" style={{ alignItems: 'end' }}>
+                <Field label="Filamento do orçamento"><div className="small" style={{ padding: '10px 0' }}><b>{mat ? materialLabel(mat) : p.color}</b></div></Field>
+                <NumField label="Purga deste filamento" suffix="g" value={p.g} onChange={(v) => setP(i, { g: v })} />
+              </div>
+            );
+          })}
+          {purges.length > 0 && <div className="row" style={{ justifyContent: 'flex-end' }}><span className="small">Purga total do lote: <b>{fmtNum(purgeTotal)} g</b></span></div>}
         </fieldset>
         {!skip && realPerUnit && <Alert tone={diff !== null && diff > 0.05 ? 'warning' : 'info'}>
           Filamento real por peça: <b>{fmtNum(realPerUnit)} g</b>{planned ? <> (previsto {fmtNum(planned)} g{diff !== null ? <> · <b>{diff > 0 ? '+' : ''}{fmtPct(diff)}</b></> : null})</> : null}.
@@ -782,10 +776,8 @@ function CompleteForm({ order: orderIn, onClose }: { order: ProductionOrder; onC
     const res = orderReservations(db, order.id);
     const base = res.length ? res.map((r) => ({ lotId: r.lotId, qty: r.qty.toNumber() }))
       : order.plannedMaterials.map((m) => ({ lotId: m.lotId ?? db.lots.find((l) => l.materialId === m.materialId && lotBalance(db, l.id).physical.gt(0))?.id ?? '', qty: m.qty }));
-    const measured = measuredFilamentTotal(order);
-    const isGrams = (lotId: string) => { const lot = db.lots.find((l) => l.id === lotId); return db.materials.find((x) => x.id === lot?.materialId)?.unit === 'g'; };
-    const gramsTotal = base.filter((m) => isGrams(m.lotId)).reduce((s, m) => s + m.qty, 0);
-    const scaled = measured && gramsTotal > 0 ? base.map((m) => (isGrams(m.lotId) ? { ...m, qty: Math.round(measured.toNumber() * (m.qty / gramsTotal) * 100) / 100 } : m)) : base;
+    // v1.33: cada purga sai do filamento da cor dela (measuredConsumption).
+    const scaled = measuredConsumption(db, order, base) ?? base;
     return scaled.map((m) => ({ lotId: m.lotId, qty: String(m.qty).replace('.', ',') }));
   });
   const [f, set] = useForm({ hours: order.plannedHours as number | null, approved: String(order.qtyPlanned), rejected: '0', labor: '', notes: '', location: '' });

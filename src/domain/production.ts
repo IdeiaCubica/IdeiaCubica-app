@@ -15,9 +15,9 @@ import { addMovement, lotBalance, releaseAll, reserve } from './inventory';
 import { materialLabel } from './catalog';
 import { MAX_IMAGE_CHARS, emptyQuoteInput, quoteItemImage, evaluateQuote, isItemLocked, itemState, latestVersion, quoteItem, quoteItemAt, quoteItems, refreshQuoteStatus, resolveParams, saveQuote, summarize, type QuoteItemDraft } from './quotes';
 import { computeCosts, laborTotals, type CostResult } from './costing';
-import { approvalReceivable, dropOrderReceivable, moveApprovalToOrder, orderOnTrack, orderReceivable, provisionOrderReceivable, syncQuoteApprovalReceivables } from './orderReceivables';
+import { approvalReceivable, dropOrderReceivable, moveApprovalToOrder, orderOnTrack, orderReceivable, orderValue, provisionOrderReceivable, syncQuoteApprovalReceivables } from './orderReceivables';
 import { dropOrderPurges } from './purges';
-import { categoryByName, createTitlesFromTerms, titlePaid } from './finance';
+import { categoryByName, createTitlesFromTerms, titleOpen, titlePaid } from './finance';
 import { SYS_FIN } from './schema';
 
 export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
@@ -90,11 +90,12 @@ function nextSequence(db: DB): number {
  * Envia peças do orçamento para produção: um PEDIDO por peça, com data de entrega
  * obrigatória. Peças recusadas, já em produção ou vindas do estoque não entram.
  */
-export function createOrdersFromQuote(db: DB, quoteId: ID, itemIds: ID[], opts: { dueDate: string; printerId?: ID; responsible?: string; notes?: string; purpose?: 'pedido' | 'estoque' }): ProductionOrder[] {
+export function createOrdersFromQuote(db: DB, quoteId: ID, itemIds: ID[], opts: { dueDate: string; printerId?: ID; responsible?: string; notes?: string; purpose?: 'pedido' | 'estoque' | 'interno' }): ProductionOrder[] {
   const q = byId(db.quotes, quoteId, 'Orçamento');
   assert(itemIds.length > 0, 'Escolha ao menos uma peça para produzir.');
   // v1.28: o usuário define se a produção é VENDA (pedido do cliente: vai para Vendas e Contas a receber) ou ESTOQUE.
-  const purpose = opts.purpose ?? 'pedido';
+  // v1.33: orçamento de uso próprio = produção INTERNA (só consome material; sem conta a receber nem estoque de peças).
+  const purpose = q.internal ? 'interno' : opts.purpose ?? 'pedido';
   if (purpose === 'estoque') {
     // Peça aprovada com pagamento do cliente não pode virar estoque sem estornar antes (v1.31).
     for (const id of itemIds) {
@@ -112,7 +113,7 @@ export function createOrdersFromQuote(db: DB, quoteId: ID, itemIds: ID[], opts: 
     assert(!it.finishedGoodId, `A peça "${it.name}" vem do estoque de peças prontas: aprove-a (Pedido aprovado) em vez de produzir.`);
     assert(it.input.materials.length > 0, `A peça "${it.name}" não possui filamento selecionado.`);
     const order: ProductionOrder = {
-      id: newId(), number: purpose === 'estoque' ? nextCode(db, 'estoque', 'EST') : nextCode(db, 'pedido', 'PED'), projectId: q.projectId, quoteId: q.id, quoteVersion: v.version, quoteItemId: itemId,
+      id: newId(), number: purpose === 'estoque' ? nextCode(db, 'estoque', 'EST') : purpose === 'interno' ? nextCode(db, 'interno', 'INT') : nextCode(db, 'pedido', 'PED'), projectId: q.projectId, quoteId: q.id, quoteVersion: v.version, quoteItemId: itemId,
       description: it.name, printerId: opts.printerId ?? it.input.printerId, qtyPlanned: it.input.quantity,
       plannedMaterials: plannedFromInput(db, it.input),
       plannedHours: it.input.printHoursPerUnit !== null ? D(it.input.printHoursPerUnit).times(it.input.quantity).toNumber() : null,
@@ -127,6 +128,9 @@ export function createOrdersFromQuote(db: DB, quoteId: ID, itemIds: ID[], opts: 
       provisionOrderReceivable(db, order);
       q.itemStatus = { ...q.itemStatus, [itemId]: 'aprovado' };
       audit(db, 'Pedido criado', `${order.number}: ${it.name} (${q.number} v${v.version}), entrega ${opts.dueDate}`);
+    } else if (purpose === 'interno') {
+      q.itemStatus = { ...q.itemStatus, [itemId]: 'aprovado' };
+      audit(db, 'Produção interna criada', `${order.number}: ${it.name} (${q.number} v${v.version}), uso próprio`);
     } else {
       audit(db, 'Produção para estoque criada', `${order.number}: ${it.name} (${q.number} v${v.version}), previsão ${opts.dueDate}`);
     }
@@ -260,6 +264,42 @@ export function produceForStockNow(db: DB, input: Parameters<typeof createManual
   return o;
 }
 
+/**
+ * Salva o orçamento e leva as mudanças das peças já em produção para os pedidos (v1.33):
+ * versão, descrição, quantidade, material e horas previstos; valor da conta a receber do pedido.
+ * Pedido com material reservado e ainda não iniciado volta a "planejado" (reserva refeita ao iniciar).
+ */
+type SaveQuoteArgs = Parameters<typeof saveQuote> extends [DB, ...infer R] ? R : never;
+export function saveQuoteAndSync(db: DB, ...args: SaveQuoteArgs): Quote {
+  const [meta] = args;
+  const before = meta.quoteId ? new Map(latestVersion(byId(db.quotes, meta.quoteId, 'Orçamento')).items.map((it) => [it.itemId, JSON.stringify([it.name, it.input])])) : new Map<ID, string>();
+  const q = saveQuote(db, ...args);
+  const v = latestVersion(q);
+  for (const it of v.items) {
+    if (!before.has(it.itemId) || before.get(it.itemId) === JSON.stringify([it.name, it.input])) continue;
+    for (const o of db.orders.filter((x) => x.quoteId === q.id && x.quoteItemId === it.itemId && x.status !== 'cancelada')) {
+      o.quoteVersion = v.version;
+      o.description = it.name;
+      if (o.status !== 'concluida') {
+        if (o.status === 'pronta') { releaseAll(db, o.id, 'op', `liberacao_revisao_v${v.version}`); o.status = 'planejada'; }
+        o.qtyPlanned = it.input.quantity;
+        o.plannedMaterials = plannedFromInput(db, it.input);
+        o.plannedHours = it.input.printHoursPerUnit !== null ? D(it.input.printHoursPerUnit).times(it.input.quantity).toNumber() : null;
+      }
+      const t = orderReceivable(db, o.id);
+      const value = orderValue(db, o);
+      if (t && value) {
+        const paid = titlePaid(t);
+        if (value.lt(paid)) throw new BusinessError(`O novo valor de "${it.name}" (R$ ${value.toFixed(2)}) é menor do que o cliente já pagou no pedido ${o.number} (R$ ${paid.toFixed(2)}). Estorne parte do recebimento antes.`);
+        t.amount = value.toString();
+        t.status = titleOpen(t).isZero() ? 'liquidado' : 'aberto';
+      }
+      audit(db, 'Pedido atualizado pelo orçamento', `${o.number}: ${it.name} (${q.number} v${v.version})`);
+    }
+  }
+  return q;
+}
+
 /** Ordem do quadro: data de entrega mais próxima primeiro (sem data por último); empate pela ordem de criação. */
 export function byDelivery(a: ProductionOrder, b: ProductionOrder) {
   return (a.dueDate ?? '9999-12-31').localeCompare(b.dueDate ?? '9999-12-31')
@@ -308,7 +348,7 @@ export function moveInQueue(db: DB, orderId: ID, index: number) {
   queue.forEach((x, i) => { x.sequence = i + 1; });
 }
 
-export function updateOrderPlanning(db: DB, orderId: ID, input: { purpose: 'pedido' | 'estoque'; customerId?: ID; dueDate?: string; printerId?: ID; notes?: string }) {
+export function updateOrderPlanning(db: DB, orderId: ID, input: { purpose: 'pedido' | 'estoque' | 'interno'; customerId?: ID; dueDate?: string; printerId?: ID; notes?: string }) {
   const o = byId(db.orders, orderId, 'Ordem');
   assert(o.status !== 'concluida' && o.status !== 'cancelada', 'Ordem encerrada não pode ser alterada.');
   if (input.customerId) byId(db.parties, input.customerId, 'Cliente');
@@ -438,6 +478,13 @@ export function completeOrder(db: DB, orderId: ID, input: CompleteInput) {
   o.status = 'concluida';
   o.finishedAt = nowISO();
   if (o.purpose === 'estoque' && input.qtyApproved > 0) addFinishedGoodFromOrder(db, o, input.location);
+  if (o.purpose === 'interno') {
+    // Uso próprio: a peça já foi usada — só consumiu material; sai do quadro como entregue.
+    o.destination = 'entregue';
+    o.destinationAt = nowISO();
+    const q = o.quoteId ? db.quotes.find((x) => x.id === o.quoteId) : undefined;
+    if (q) refreshQuoteStatus(db, q);
+  }
   audit(db, 'Produção concluída', `${o.number}: ${input.qtyApproved} aprovadas, ${input.qtyRejected} rejeitadas`);
 }
 

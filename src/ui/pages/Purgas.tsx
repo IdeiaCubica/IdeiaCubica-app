@@ -6,11 +6,12 @@ import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { navigate } from '../App';
 import type { PurgeMove, PurgeStock } from '../../domain/types';
-import { addManualPurge, colorCostPerG, createPurgePiece, deletePurgeMove, deletePurgePiece, purgeBalance, purgeOverview, purgeResult, takePurge } from '../../domain/purges';
+import { addManualPurge, colorCostPerG, purgeKey, createPurgePiece, deletePurgeMove, deletePurgePiece, purgeBalance, purgeOverview, purgeResult, takePurge } from '../../domain/purges';
 import { finishedGoodBalance } from '../../domain/production';
+import { materialLabel } from '../../domain/catalog';
 import { fmtDate, todayISO } from '../../domain/core';
 import { D, Decimal, fmtBRL, fmtNum } from '../../domain/money';
-import { Alert, Badge, DataTable, DateField, Empty, Field, Kpi, Modal, NumField, PageHead, SelectField, Tabs, TextArea, TextField, dec, num, useConfirm, useForm } from '../components/ui';
+import { Alert, Badge, DataTable, DateField, Empty, Kpi, Modal, NumField, PageHead, SelectField, Tabs, TextArea, TextField, dec, num, useConfirm, useForm } from '../components/ui';
 import { ImagePicker } from '../components/ImagePicker';
 import { SaleForm } from './Financeiro';
 
@@ -85,24 +86,27 @@ function Cores() {
 
 function ManualForm({ onClose }: { onClose: () => void }) {
   const { db, run } = useStore();
-  const colors = [...new Set([...db.purgeStocks.map((p) => p.color), ...db.materials.filter((m) => m.filament?.color).map((m) => m.filament!.color!)])];
-  const [f, set] = useForm({ color: '', g: '', date: todayISO(), costPerKg: '', note: '' });
-  const suggested = f.color.trim() ? colorCostPerG(db, f.color) : null;
-  const exists = db.purgeStocks.find((p) => p.key === f.color.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().replace(/\s+/g, ' ').toLowerCase());
-  const submit = () => run((d) => addManualPurge(d, { color: f.color, g: num(f.g) ?? 0, date: f.date, costPerKg: dec(f.costPerKg), note: f.note }), 'Purga cadastrada.').then((r) => r.ok && onClose());
+  // v1.33: a purga é sempre de um filamento cadastrado (insumo existente); a cor vem do cadastro.
+  const filaments = db.materials.filter((m) => m.filament?.color && (m.active || db.purgeStocks.some((p) => p.key === purgeKey(m.filament!.color!))));
+  const [f, set] = useForm({ materialId: '', g: '', date: todayISO(), costPerKg: '', note: '' });
+  const mat = filaments.find((m) => m.id === f.materialId);
+  const color = mat?.filament?.color ?? '';
+  const suggested = mat ? colorCostPerG(db, color, mat.id) : null;
+  const exists = color ? db.purgeStocks.find((p) => p.key === purgeKey(color)) : undefined;
+  const submit = () => run((d) => addManualPurge(d, { color, materialId: mat?.id, g: num(f.g) ?? 0, date: f.date, costPerKg: dec(f.costPerKg), note: f.note }), 'Purga cadastrada.').then((r) => r.ok && onClose());
   return (
-    <Modal title="Cadastrar purga" subtitle="Soma à purga da cor (uma por cor: se a cor já existe, soma nela; se não, cria)." onClose={onClose}
-      footer={<><button className="btn ghost" onClick={onClose}>Cancelar</button><button className="btn primary" onClick={submit}>Cadastrar</button></>}>
+    <Modal title="Cadastrar purga" subtitle="Escolha o filamento cadastrado. Soma à purga da cor dele (uma por cor)." onClose={onClose}
+      footer={<><button className="btn ghost" onClick={onClose}>Cancelar</button><button className="btn primary" onClick={submit} disabled={!mat}>Cadastrar</button></>}>
       <div className="stack">
+        {!filaments.length && <Alert tone="warning" title="Nenhum filamento com cor cadastrado">Cadastre o filamento em Cadastros → Insumos (com a cor) antes de lançar purga.</Alert>}
         <div className="grid g2">
-          <Field label="Cor *" hint={f.color.trim() ? (exists ? `Soma na purga ${exists.color} (saldo ${fmtNum(purgeBalance(db, exists.id).g)} g)` : 'Cor nova: cria a purga desta cor') : 'Escolha ou digite a cor'}>
-            <input list="purge-colors-manual" value={f.color} onChange={(e) => set('color')(e.target.value)} placeholder="Ex.: Azul" aria-label="Cor da purga" />
-            <datalist id="purge-colors-manual">{colors.map((c) => <option key={c} value={c} />)}</datalist>
-          </Field>
+          <SelectField label="Filamento *" value={f.materialId} onChange={set('materialId')} placeholder="— escolha o filamento —"
+            options={filaments.map((m) => ({ value: m.id, label: `${m.code} · ${materialLabel(m)}` }))}
+            hint={mat ? (exists ? `Soma na purga ${exists.color} (saldo ${fmtNum(purgeBalance(db, exists.id).g)} g)` : `Cria a purga ${color}`) : 'A cor vem do cadastro do filamento'} />
           <NumField label="Quantidade" suffix="g" required value={f.g} onChange={set('g')} />
           <DateField label="Data" value={f.date} onChange={set('date')} />
           <NumField label="Preço do filamento" suffix="R$/kg" value={f.costPerKg} onChange={set('costPerKg')}
-            hint={suggested && suggested.gt(0) ? `Vazio = ${perKg(suggested)} (filamento cadastrado desta cor)` : 'Vazio = sem valor (cadastre um filamento desta cor para valorizar)'} />
+            hint={suggested && suggested.gt(0) ? `Vazio = ${perKg(suggested)} (preço deste filamento)` : 'Vazio = sem valor (registre a compra ou o preço de referência do filamento)'} />
         </div>
         <TextArea label="Observações" value={f.note} onChange={set('note')} />
       </div>

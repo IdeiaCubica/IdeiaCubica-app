@@ -35,6 +35,14 @@ export function recordMeasurement(db: DB, orderId: ID, m: MeasureInput, to: 'agu
     const purges = (m.purges ?? []).map((p) => ({ ...p, color: p.color.trim(), g: Math.round((p.g || 0) * 100) / 100 })).filter((p) => p.g !== 0);
     if (purges.some((p) => p.g < 0) || (m.purgeG !== null && m.purgeG < 0)) throw new BusinessError('A purga não pode ser negativa.');
     if (purges.some((p) => !p.color)) throw new BusinessError('Informe a cor de cada purga.');
+    // v1.33: a purga é dos filamentos do pedido (os insumos do orçamento) — nunca de outro insumo.
+    const allowed = orderFilamentColors(db, o);
+    for (const p of purges) {
+      const hit = allowed.find((a) => (p.materialId && a.materialId === p.materialId) || purgeKey(a.color) === purgeKey(p.color));
+      if (!hit) throw new BusinessError(`A purga "${p.color}" não é de um filamento deste pedido. Use os filamentos do orçamento: ${allowed.map((a) => a.color).join(', ') || 'nenhum filamento com cor'}.`);
+      p.materialId = hit.materialId;
+      p.color = hit.color;
+    }
     // Uma linha por cor (somando se repetiu a cor).
     const byColor = new Map<string, OrderPurge>();
     for (const p of purges) { const k = purgeKey(p.color); const cur = byColor.get(k); byColor.set(k, cur ? { ...cur, g: cur.g + p.g } : p); }
@@ -109,6 +117,36 @@ export function measuredFilamentPerUnit(o: ProductionOrder): Decimal | null {
 }
 
 /** Total de filamento medido do pedido (peso × quantidade + purga): ponto de partida da conclusão. */
+/**
+ * Consumo real por lote a partir da medição (v1.33): o peso das peças é dividido entre os filamentos
+ * pela proporção prevista e a purga de cada cor sai do filamento DAQUELA cor — antes a purga total era
+ * espalhada por todos os filamentos e a baixa de estoque ficava errada.
+ * `base` = lotes de partida (reservas ou previsto). Linhas que não são em gramas ficam como estão.
+ */
+export function measuredConsumption(db: DB, o: ProductionOrder, base: { lotId: ID; qty: number }[]): { lotId: ID; qty: number }[] | null {
+  const m = usable(o);
+  if (!m) return null;
+  const matOf = (lotId: ID) => { const lot = db.lots.find((l) => l.id === lotId); return db.materials.find((x) => x.id === lot?.materialId); };
+  const planned = new Map<ID, number>();
+  for (const b of base) { const mat = matOf(b.lotId); if (mat?.unit === 'g') planned.set(mat.id, (planned.get(mat.id) ?? 0) + b.qty); }
+  const total = [...planned.values()].reduce((a, v) => a + v, 0);
+  if (total <= 0) return null;
+  const pieces = (m.pieceWeightG ?? 0) * o.qtyPlanned;
+  const target = new Map<ID, number>([...planned.entries()].map(([id, q]) => [id, pieces * (q / total)]));
+  const purges = m.purges?.length ? m.purges : m.purgeG ? [{ color: '', g: m.purgeG }] : [];
+  for (const p of purges) {
+    const mid = (p.materialId && planned.has(p.materialId) ? p.materialId : undefined)
+      ?? [...planned.keys()].find((id) => purgeKey(filamentColor(db, id) ?? '') === purgeKey(p.color));
+    if (mid) target.set(mid, (target.get(mid) ?? 0) + p.g);
+    else for (const [id, q] of planned) target.set(id, (target.get(id) ?? 0) + p.g * (q / total));
+  }
+  return base.map((b) => {
+    const mat = matOf(b.lotId);
+    if (mat?.unit !== 'g' || !planned.get(mat.id)) return b;
+    return { lotId: b.lotId, qty: Math.round((target.get(mat.id) ?? 0) * (b.qty / planned.get(mat.id)!) * 100) / 100 };
+  });
+}
+
 export function measuredFilamentTotal(o: ProductionOrder): Decimal | null {
   const m = usable(o);
   return m ? D(m.pieceWeightG!).times(o.qtyPlanned).plus(m.purgeG ?? 0) : null;

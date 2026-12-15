@@ -181,6 +181,7 @@ export function approvalReceivable(db: DB, itemId: ID): FinTitle | undefined {
 /** A peça deve ter conta de aprovação? (aprovada, sem pedido/separação/venda, não é do estoque, com valor). */
 function approvalValue(db: DB, q: Quote, itemId: ID): Decimal | null {
   const it = quoteItems(q).find((x) => x.itemId === itemId);
+  if (q.internal) return null; // v1.33: peça de uso próprio não é venda
   if (!it || it.finishedGoodId || !it.summary.orderPrice || !D(it.summary.orderPrice).gt(0)) return null;
   if (itemState(db, q, itemId) !== 'aprovado') return null;
   if (db.sales.some((s) => s.status === 'ativa' && s.quoteId === q.id && s.quoteItemId === itemId)) return null;

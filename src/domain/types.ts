@@ -549,6 +549,8 @@ export interface Quote {
   itemStatus?: Record<ID, QuoteItemStatus>;
   /** Orçamento já enviado ao cliente (documento gerado). */
   sentAt?: ISODateTime;
+  /** Peças de uso próprio (v1.33): não geram conta a receber; ao produzir, só consomem material. */
+  internal?: boolean;
   /** Concluído pelo usuário (v1.32): peças entregues e pagas; o que estava em aberto foi baixado como recebido. */
   closed?: { at: ISODateTime; date: ISODate; accountId?: ID; note?: string };
 }
@@ -601,7 +603,7 @@ export interface ProductionOrder {
   cancelReason?: string;
   notes?: string;
   /** pedido = encomenda de um cliente; estoque = peças para pronta-entrega. Ausente (dados antigos) = pedido. */
-  purpose?: 'pedido' | 'estoque';
+  purpose?: 'pedido' | 'estoque' | 'interno';
   customerId?: ID;
   /** Data prometida ao cliente. */
   dueDate?: ISODate;

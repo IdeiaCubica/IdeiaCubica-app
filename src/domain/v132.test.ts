@@ -122,3 +122,52 @@ describe('Impressoras e vendas', () => {
     expect(t.status).toBe('cancelado');
   });
 });
+
+describe('v1.33', () => {
+  it('peça em produção pode ser editada: o pedido segue a nova versão e a conta acompanha', async () => {
+    const { saveQuoteAndSync } = await import('./production');
+    const { q, it } = quote();
+    setItemStatus(db, q.id, it.itemId, 'aprovado');
+    const o = createOrdersFromQuote(db, q.id, [it.itemId], { dueDate: '2026-11-30' })[0];
+    saveQuoteAndSync(db, { quoteId: q.id }, [{ itemId: it.itemId, name: 'Vaso grande', input: { ...it.input, quantity: 3 } }]);
+    const nv = latestVersion(q).items[0];
+    expect(o.quoteVersion).toBe(2);
+    expect([o.qtyPlanned, o.description, o.plannedMaterials[0].qty]).toEqual([3, 'Vaso grande', 150]);
+    expect(orderReceivable(db, o.id)!.amount).toBe(nv.summary.orderPrice);
+  });
+
+  it('purga sai do filamento da cor dela na conclusão; cor fora do pedido é recusada', async () => {
+    const { recordMeasurement, measuredConsumption } = await import('./medicao');
+    const red = saveMaterial(db, { name: 'PLA', categoryId: db.categories.find((c) => c.isFilament)!.id, unit: 'g', active: true, filament: { materialType: 'PLA', color: 'Vermelho' } }).id;
+    registerPurchase(db, { date: '2026-11-01', items: [{ materialId: red, qty: 1000, price: '90' }], freight: '0', otherCosts: '0', payment: cash('2026-11-01') });
+    const cli = saveParty(db, { kind: 'cliente', name: 'Bia' });
+    const q = saveQuote(db, { name: 'Bicolor', customerId: cli.id }, [{ name: 'Bicolor', input: { ...emptyQuoteInput(db.settings), quantity: 1, channelId: ch, markupPct: '50', failureRatePct: '0', printHoursPerUnit: 1,
+      materials: [{ materialId: fil, qtyPerUnit: 50 }, { materialId: red, qtyPerUnit: 50 }] } }]);
+    const it = latestVersion(q).items[0];
+    setItemStatus(db, q.id, it.itemId, 'aprovado');
+    const o = createOrdersFromQuote(db, q.id, [it.itemId], { dueDate: '2026-11-30' })[0];
+    startOrder(db, o.id);
+    expect(() => recordMeasurement(db, o.id, { pieceWeightG: 100, purgeG: 30, skip: false, purges: [{ color: 'Verde', g: 30 }] })).toThrow(/não é de um filamento/);
+    recordMeasurement(db, o.id, { pieceWeightG: 100, purgeG: 30, skip: false, purges: [{ color: 'Vermelho', g: 30 }] });
+    const lotA = db.lots.find((l) => l.materialId === fil)!.id, lotR = db.lots.find((l) => l.materialId === red)!.id;
+    const out = measuredConsumption(db, o, [{ lotId: lotA, qty: 50 }, { lotId: lotR, qty: 50 }])!;
+    expect(out).toEqual([{ lotId: lotA, qty: 50 }, { lotId: lotR, qty: 80 }]);
+  });
+
+  it('peça de uso próprio: sem conta a receber; produção interna só consome e sai como entregue', async () => {
+    const { completeOrder, orderReservations } = await import('./production');
+    const q = saveQuote(db, { name: 'Suporte da A1', internal: true }, [{ name: 'Suporte da A1', input: { ...emptyQuoteInput(db.settings), quantity: 1, channelId: ch, markupPct: '0', failureRatePct: '0', printHoursPerUnit: 1, materials: [{ materialId: fil, qtyPerUnit: 40 }] } }]);
+    const it = latestVersion(q).items[0];
+    setItemStatus(db, q.id, it.itemId, 'aprovado');
+    expect(approvalReceivable(db, it.itemId)).toBeUndefined();
+    const o = createOrdersFromQuote(db, q.id, [it.itemId], { dueDate: '2026-11-30', purpose: 'pedido' })[0];
+    expect([o.purpose, o.number.startsWith('INT')]).toEqual(['interno', true]);
+    expect(orderReceivable(db, o.id)).toBeUndefined();
+    startOrder(db, o.id);
+    completeOrder(db, o.id, { materials: orderReservations(db, o.id).map((r) => ({ lotId: r.lotId, qty: r.qty.toNumber() })), hours: 1, qtyApproved: 1, qtyRejected: 0, laborMinutes: 0, failures: [] });
+    expect(o.destination).toBe('entregue');
+    expect(materialBalance(db, fil).physical.toString()).toBe('960');
+    expect(q.status).toBe('concluido');
+    expect(db.titles.filter((t) => t.direction === 'in')).toHaveLength(0);
+  });
+});

@@ -2,6 +2,27 @@
 
 Formato: [versionamento semântico](docs/VERSIONAMENTO.md). Datas no padrão DD/MM/AAAA.
 
+## v1.33.0 — 14/12/2026
+
+### Editar orçamento já em produção
+- A peça do orçamento pode ser **alterada mesmo em produção** (quantidade, filamento, tempo, preço…). Ao salvar,
+  o pedido passa a seguir a nova versão: descrição, quantidade, material e horas previstas são atualizados
+  (pedido ainda não concluído) e a **conta a receber** do pedido acompanha o novo valor. O resultado da peça é
+  recalculado. Se o pedido já estava “Produzido”, a reserva é liberada e ele volta para Planejado.
+- Não dá para baixar o valor abaixo do que o cliente já pagou, nem mudar a quantidade de peça separada do estoque.
+
+### Purga só dos insumos do orçamento
+- Ao enviar de **Em produção → Acabamento/Inspeção**, a purga é pedida **por filamento do orçamento** (não dá mais
+  para digitar outra cor). Na conclusão, a purga de cada cor sai **do filamento daquela cor**, e não mais espalhada
+  entre todos os filamentos: a baixa de estoque fica certa.
+- Tela **Purgas → Cadastrar purga**: escolha um **filamento cadastrado** (a cor e o preço vêm do cadastro).
+
+### Peça de uso próprio
+- Novo início no orçamento: **Peça de uso próprio** (em “2. Primeira peça do orçamento”). Não gera conta a receber
+  nem venda; ao produzir vira uma produção **interna** (código INT) que só consome o material e, ao concluir,
+  sai do quadro como usada.
+- Nova aba **Orçamentos → Peças internas**; esses orçamentos não aparecem na lista de clientes.
+
 ## v1.32.0 — 14/12/2026
 
 ### Concluir orçamento (entregue e pago)

@@ -46,8 +46,10 @@ describe('Purga por cor e estoque de purgas', () => {
     expect(db.purgeStocks).toHaveLength(1);
     const [o] = createOrdersFromQuote(db, q.id, [ids[0]], { dueDate: '2026-11-30', purpose: 'pedido' });
     startOrder(db, o.id);
-    recordMeasurement(db, o.id, { pieceWeightG: 31, purgeG: null, skip: false, purges: [{ color: 'Azul', g: 40 }, { color: 'Branco', g: 15 }, { color: 'Vermelho', g: 5 }] });
-    expect(db.purgeStocks.map((p) => p.color).sort()).toEqual(['Branco', 'Vermelho', 'azul']); // azul já existia: não repete
+    // v1.33: só os filamentos do pedido (Vermelho não está no orçamento)
+    expect(() => recordMeasurement(db, o.id, { pieceWeightG: 31, purgeG: null, skip: false, purges: [{ color: 'Vermelho', g: 5 }] })).toThrow(/não é de um filamento/);
+    recordMeasurement(db, o.id, { pieceWeightG: 31, purgeG: null, skip: false, purges: [{ color: 'Azul', g: 40 }, { color: 'Branco', g: 15 }, { color: 'Branco', g: 5 }] });
+    expect(db.purgeStocks.map((p) => p.color).sort()).toEqual(['Branco', 'azul']); // azul já existia: não repete
     const azul = db.purgeStocks.find((p) => p.key === 'azul')!;
     expect(purgeBalance(db, azul.id).g).toBe(140);
     expect(db.orders[0].measured!.purgeG).toBe(60);

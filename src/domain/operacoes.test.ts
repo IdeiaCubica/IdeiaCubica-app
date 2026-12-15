@@ -563,9 +563,8 @@ describe('Produção e vendas', () => {
     expect(pa.customerId).toBe(cli.id);
     expect(itemState(db, qq, a)).toBe('producao');
     expect(qq.status).toBe('aprovado');             // B ainda aberta
-    // Peça em produção não pode ser alterada nem removida
+    // Peça em produção pode ser alterada (v1.33, ver v132.test) mas não removida
     const items = latestVersion(qq).items;
-    expect(() => saveQuote(db, { quoteId: qq.id, customerId: cli.id }, items.map((i) => ({ itemId: i.itemId, name: i.name, input: { ...i.input, quantity: 9 } })))).toThrow(/em produção/);
     expect(() => saveQuote(db, { quoteId: qq.id, customerId: cli.id }, items.filter((i) => i.itemId !== a).map((i) => ({ itemId: i.itemId, name: i.name, input: i.input })))).toThrow(/não pode ser removida/);
     // Quadro: entrega mais próxima primeiro
     const [pb] = createOrdersFromQuote(db, qq.id, [b], { dueDate: '2026-11-01' });

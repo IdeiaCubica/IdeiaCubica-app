@@ -7,8 +7,11 @@
  * mínimo) e envia a lista pelo WhatsApp. O carrinho fica só no navegador do cliente.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import type { CartLine, PublicCatalog, PublicItem, PublicSection } from '../../domain/catalogo';
-import { cartMessage, cartTotals, discountOf, itemUnitPrice, publicItems, whatsappNumber, withDefaults } from '../../domain/catalogo';
+import { createPortal } from 'react-dom';
+import type { CartCustomer, CartLine, PublicCatalog, PublicItem, PublicSection } from '../../domain/catalogo';
+import { cartCustomerProblems, cartMessage, cartQuoteDoc, cartTotals, discountOf, itemUnitPrice, publicItems, whatsappNumber, withDefaults } from '../../domain/catalogo';
+import { todayISO } from '../../domain/core';
+import { ClientQuoteDocument } from '../components/ClientQuoteDocument';
 import { resolveTheme, themeFontsHref } from '../../domain/catalogThemes';
 import { D, fmtBRL } from '../../domain/money';
 import './catalog.css';
@@ -88,6 +91,14 @@ export function CatalogView({ catalog, load, onEvent, shareUrl, frame }: {
   const [open, setOpen] = useState<PublicItem | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [note, setNote] = useState('');
+  // v1.34: quem pede (obrigatório) e a cor desejada por item.
+  const [who, setWho] = useState<CartCustomer>(() => { try { return { firstName: '', lastName: '', cep: '', ...JSON.parse(localStorage.getItem('cv-cliente') ?? '{}') }; } catch { return { firstName: '', lastName: '', cep: '' }; } });
+  useEffect(() => { if (!frame) try { localStorage.setItem('cv-cliente', JSON.stringify(who)); } catch { /* sem armazenamento */ } }, [who, frame]);
+  const [colors, setColors] = useState<Record<string, string>>({});
+  const [tried, setTried] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [images, setImages] = useState<Record<string, string | null>>({});
+  const missing = cartCustomerProblems(who);
   const { cart, set: setQty, clear } = useCart(frame || !shareUrl ? null : `cv-carrinho:${shareUrl}`);
   const allItems = useMemo(() => publicItems(catalog), [catalog]);
   // Catálogo Geral: "todos" = visão geral de todas as peças; ou um módulo (um catálogo incluído).
@@ -130,7 +141,19 @@ export function CatalogView({ catalog, load, onEvent, shareUrl, frame }: {
     window.open(href, '_blank', 'noopener');
   };
   const contactItem = (item?: PublicItem) => go(item ? `Olá! Vi no catálogo "${catalog.name}" e tenho interesse em: ${item.name}.` : `Olá! Vi o catálogo "${catalog.name}" e gostaria de mais informações.`, item?.id);
-  const sendCart = () => go(cartMessage(catalog.name, lines, s.cart, note), 'carrinho');
+  const sendCart = () => { setTried(true); if (missing.length) return; go(cartMessage(catalog.name, lines, s.cart, note, who, colors), 'carrinho'); };
+  // Fotos dos itens do carrinho para o orçamento preliminar (referências img:… são buscadas).
+  useEffect(() => {
+    if (!preview) return;
+    let alive = true;
+    Promise.all(lines.map(async (l) => {
+      const src = allItems.find((i) => i.id === l.id)?.image ?? null;
+      return [l.id, src && src.startsWith('img:') ? (await load?.(src)) ?? null : src] as const;
+    })).then((r) => { if (alive) setImages(Object.fromEntries(r)); });
+    return () => { alive = false; };
+  }, [preview]);
+  const prelim = preview ? cartQuoteDoc({ catalogName: catalog.name, lines, cart: s.cart, customer: who, colors, images, contact: s.contact, today: todayISO(), note }) : null;
+  const openPreview = () => { setTried(true); if (!missing.length) setPreview(true); };
   const askCustom = () => go(`Olá! Vi o catálogo "${catalog.name}" e gostaria de um produto PERSONALIZADO. Minha ideia é: `, 'personalizado');
   const share = async (item?: PublicItem) => {
     onEvent?.({ kind: 'compartilhar', itemId: item?.id });
@@ -316,7 +339,9 @@ export function CatalogView({ catalog, load, onEvent, shareUrl, frame }: {
                 {lines.map((l) => (
                   <li key={l.id}>
                     <div className="cv-cart-name"><b>{l.name}</b>{l.type === 'kit' && <span className="cv-kit-mini">KIT</span>}
-                      <small>{l.unitPrice ? `${fmtBRL(l.unitPrice)} cada` : 'valor a combinar'}</small></div>
+                      <small>{l.unitPrice ? `${fmtBRL(l.unitPrice)} cada` : 'valor a combinar'}</small>
+                      <input className="cv-color" value={colors[l.id] ?? ''} onChange={(e) => setColors((c) => ({ ...c, [l.id]: e.target.value.slice(0, 60) }))}
+                        placeholder="Trocar a cor? (opcional)" aria-label={`Cor desejada para ${l.name}`} /></div>
                     <div className="cv-stepper cv-stepper-sm">
                       <button type="button" onClick={() => setQty(l.id, l.qty - 1)} aria-label={`Menos um ${l.name}`}>−</button>
                       <span>{l.qty}</span>
@@ -335,14 +360,34 @@ export function CatalogView({ catalog, load, onEvent, shareUrl, frame }: {
               {discountText && (totals.eligible
                 ? <p className="cv-cart-ok">🎉 Você ganhou {D(s.cart.discountPct!).toString().replace('.', ',')}% de desconto!</p>
                 : totals.missing && <p className="cv-cart-hint">Faltam <b>{fmtBRL(totals.missing.plus('0.01'))}</b> para ganhar {D(s.cart.discountPct!).toString().replace('.', ',')}% de desconto.</p>)}
-              <label className="cv-note">Observação (cores, nomes, prazo…)<textarea value={note} onChange={(e) => setNote(e.target.value.slice(0, 500))} rows={2} /></label>
+              <label className="cv-note">Observação (nomes, prazo…)<textarea value={note} onChange={(e) => setNote(e.target.value.slice(0, 500))} rows={2} /></label>
+              <div className="cv-who">
+                <label>Nome *<input value={who.firstName} onChange={(e) => setWho({ ...who, firstName: e.target.value.slice(0, 60) })} autoComplete="given-name" aria-invalid={tried && !who.firstName.trim()} /></label>
+                <label>Sobrenome *<input value={who.lastName} onChange={(e) => setWho({ ...who, lastName: e.target.value.slice(0, 80) })} autoComplete="family-name" aria-invalid={tried && !who.lastName.trim()} /></label>
+                <label>CEP *<input value={who.cep} onChange={(e) => setWho({ ...who, cep: e.target.value.replace(/[^\d-]/g, '').slice(0, 9) })} inputMode="numeric" autoComplete="postal-code" placeholder="00000-000" aria-invalid={tried && missing.includes('CEP (8 números)')} /></label>
+              </div>
+              {tried && missing.length > 0 && <p className="cv-cart-hint" role="alert">Preencha: <b>{missing.join(', ')}</b>.</p>}
               <div className="cv-actions">
                 {anyContact && <button type="button" className="cv-btn cv-btn-big cv-btn-wa" onClick={sendCart}>{wa ? <><WaIcon size={18} /> Enviar pedido pelo WhatsApp</> : 'Enviar pedido'}</button>}
+                {lines.some((l) => l.unitPrice) && <button type="button" className="cv-btn" onClick={openPreview}>Ver orçamento</button>}
                 <button type="button" className="cv-btn cv-btn-ghost" onClick={clear}>Esvaziar</button>
               </div>
               <p className="cv-desc">O valor é uma previsão: a loja confirma disponibilidade, prazo e pagamento na conversa.</p>
             </>}
           </div>
+        </div>
+      )}
+      {preview && prelim && (
+        <div className="cv-modal" role="dialog" aria-modal="true" aria-label="Orçamento preliminar" onClick={() => setPreview(false)}>
+          <div className="cv-modal-box cv-prelim" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="cv-close" onClick={() => setPreview(false)} aria-label="Fechar">×</button>
+            <div className="cq-preview"><div className="cq-preview-scale"><ClientQuoteDocument doc={prelim} /></div></div>
+            <div className="cv-actions">
+              {!frame && <button type="button" className="cv-btn" onClick={() => window.print()}>Salvar PDF</button>}
+              {anyContact && <button type="button" className="cv-btn cv-btn-wa" onClick={sendCart}>{wa ? <><WaIcon size={18} /> Enviar pelo WhatsApp</> : 'Enviar pedido'}</button>}
+            </div>
+          </div>
+          {!frame && createPortal(<div className="cq-print-root"><ClientQuoteDocument doc={prelim} /></div>, document.body)}
         </div>
       )}
     </div></div>

@@ -10,12 +10,14 @@ import { addDays, todayISO } from './core';
 import { evaluateQuote, itemState, latestVersion } from './quotes';
 import { quoteShipping } from './shipping';
 import { formatAddress } from './address';
+import { pixPayload } from './pix';
 
 export const CLIENT_QUOTE_DEFAULTS: ClientQuoteSettings = {
   validityDays: 7,
   productionDays: 5,
   paymentTerms: 'PIX ou cartão. 50% na aprovação e 50% na entrega.',
   notes: 'As cores podem variar levemente conforme o filamento. Peças feitas sob medida, camada por camada.',
+  pixKey: '', pixName: '', pixCity: '', showFreight: true,
   whatsapp: '', instagram: '', email: '', site: '',
 };
 
@@ -50,12 +52,18 @@ export interface ClientQuoteDoc {
   subtotal: Decimal;
   discount: Decimal;
   freight: { label: string; price: Decimal | null; delivery: string | null; free: boolean } | null;
+  /** Frete rateado nas peças (não aparece em linha própria): texto para o cliente. */
+  freightIncluded: { label: string; delivery: string | null } | null;
+  /** Pix em destaque: chave, favorecido e "copia e cola". */
+  pix: { key: string; name: string; payload: string } | null;
   total: Decimal;
   productionDays: number | null;
   paymentTerms: string;
   notes: string;
   contacts: { whatsapp: string; instagram: string; email: string; site: string };
   companyName: string;
+  /** Título no cabeçalho (padrão "Orçamento"). */
+  kicker?: string;
 }
 
 const deliveryText = (min: number | null, max: number | null) =>
@@ -110,6 +118,29 @@ export function buildClientQuote(db: DB, quote: Quote, opts: Partial<ClientQuote
     : cf ? { label: `Frete (${cf.service})`, price: cents(D(cf.price)), delivery: deliveryText(cf.deliveryMin, cf.deliveryMax), free: false }
     : null;
 
+  // v1.34: frete sem linha própria → rateado nas peças, proporcional ao valor de cada uma (o total não muda).
+  let freightIncluded: ClientQuoteDoc['freightIncluded'] = null;
+  let shownFreight = freight;
+  if (cfg.showFreight === false && freight?.price && freight.price.gt(0) && total.gt(0)) {
+    let left = freight.price;
+    items.forEach((it, i) => {
+      const share = i === items.length - 1 ? left : cents(freight.price!.times(it.total).div(total));
+      left = left.minus(share);
+      const gross = cents(it.unitPrice.times(it.quantity)).plus(share);
+      it.unitPrice = gross.div(it.quantity);
+      it.total = it.total.plus(share);
+    });
+    freightIncluded = { label: freight.label, delivery: freight.delivery };
+    shownFreight = null;
+  } else if (cfg.showFreight === false && freight?.free) {
+    freightIncluded = { label: 'Frete grátis', delivery: null };
+    shownFreight = null;
+  }
+  const subtotalOut = freightIncluded && freight?.price ? subtotal.plus(freight.price) : subtotal;
+  const pixKey = (cfg.pixKey ?? '').trim();
+  const pixName = (cfg.pixName ?? '').trim() || db.settings.companyName || 'Ideia Cúbica';
+  const pix = pixKey ? { key: pixKey, name: pixName, payload: pixPayload({ key: pixKey, name: pixName, city: cfg.pixCity ?? '', txid: quote.number }) } : null;
+
   const c = db.parties.find((p) => p.id === quote.customerId);
   const address = c?.addressParts ? formatAddress(c.addressParts) : c?.address;
   return {
@@ -119,9 +150,11 @@ export function buildClientQuote(db: DB, quote: Quote, opts: Partial<ClientQuote
     validUntil: cfg.validityDays ? addDays(today, cfg.validityDays) : null,
     customer: c ? { name: c.name, phone: c.phone, address: address || undefined } : null,
     items,
-    subtotal,
+    subtotal: subtotalOut,
     discount,
-    freight,
+    freight: shownFreight,
+    freightIncluded,
+    pix,
     total: freight?.price ? total.plus(freight.price) : total,
     productionDays: cfg.productionDays,
     paymentTerms: cfg.paymentTerms.trim(),

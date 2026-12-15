@@ -13,19 +13,20 @@ import { fmtBRL } from '../../domain/money';
 import { ClientQuoteDocument } from './ClientQuoteDocument';
 import { Alert, Check, Modal, NumField, TextArea, TextField, num } from './ui';
 
-type Form = { validityDays: string; productionDays: string; paymentTerms: string; notes: string; whatsapp: string; instagram: string; email: string; site: string };
+type Form = { validityDays: string; productionDays: string; paymentTerms: string; notes: string; pixKey: string; pixName: string; pixCity: string; showFreight: boolean; whatsapp: string; instagram: string; email: string; site: string };
 const toForm = (s: ClientQuoteSettings): Form => ({
   validityDays: s.validityDays === null ? '' : String(s.validityDays), productionDays: s.productionDays === null ? '' : String(s.productionDays),
-  paymentTerms: s.paymentTerms, notes: s.notes, whatsapp: s.whatsapp, instagram: s.instagram, email: s.email, site: s.site,
+  paymentTerms: s.paymentTerms, notes: s.notes, pixKey: s.pixKey ?? '', pixName: s.pixName ?? '', pixCity: s.pixCity ?? '', showFreight: s.showFreight !== false, whatsapp: s.whatsapp, instagram: s.instagram, email: s.email, site: s.site,
 });
 const fromForm = (f: Form): ClientQuoteSettings => ({
   validityDays: num(f.validityDays), productionDays: num(f.productionDays), paymentTerms: f.paymentTerms, notes: f.notes,
+  pixKey: f.pixKey, pixName: f.pixName, pixCity: f.pixCity, showFreight: f.showFreight,
   whatsapp: f.whatsapp, instagram: f.instagram, email: f.email, site: f.site,
 });
 
 /** Campos de textos e contatos (usados aqui e em Parâmetros). */
 export function ClientQuoteFields({ value, onChange, contacts = true }: { value: Form; onChange: (f: Form) => void; contacts?: boolean }) {
-  const set = (k: keyof Form) => (v: string) => onChange({ ...value, [k]: v });
+  const set = (k: keyof Form) => (v: string | boolean) => onChange({ ...value, [k]: v });
   return (
     <div className="stack" style={{ gap: 12 }}>
       <div className="grid g2">
@@ -34,6 +35,12 @@ export function ClientQuoteFields({ value, onChange, contacts = true }: { value:
       </div>
       <TextField label="Condições de pagamento" value={value.paymentTerms} onChange={set('paymentTerms')} placeholder="Ex.: PIX ou cartão, 50% na aprovação" />
       <TextArea label="Observações para o cliente" value={value.notes} onChange={set('notes')} />
+      <div className="grid g3">
+        <TextField label="Chave Pix" value={value.pixKey} onChange={set('pixKey')} placeholder="CNPJ, e-mail, celular ou aleatória" hint="Vazio = sem o quadro do Pix" />
+        <TextField label="Favorecido (nome no banco)" value={value.pixName} onChange={set('pixName')} placeholder="Ideia Cúbica" />
+        <TextField label="Cidade (do cadastro Pix)" value={value.pixCity} onChange={set('pixCity')} placeholder="São Paulo" />
+      </div>
+      <Check label="Mostrar o frete em linha própria (desmarcado: o frete é rateado no valor das peças)" checked={value.showFreight} onChange={set('showFreight')} />
       {contacts && (
         <div className="grid g2">
           <TextField label="WhatsApp" value={value.whatsapp} onChange={set('whatsapp')} placeholder="(11) 99999-9999" />

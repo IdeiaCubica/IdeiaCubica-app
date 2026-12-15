@@ -315,6 +315,12 @@ export interface ClientQuoteSettings {
   productionDays: number | null;
   paymentTerms: string;
   notes: string;
+  /** Pix em destaque no documento (v1.34). Vazio = sem o quadro do Pix. */
+  pixKey?: string;
+  pixName?: string;
+  pixCity?: string;
+  /** Mostrar o frete numa linha (padrão) ou ratear o frete nas peças (v1.34). */
+  showFreight?: boolean;
   whatsapp: string;
   instagram: string;
   email: string;

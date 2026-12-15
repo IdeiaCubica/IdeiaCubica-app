@@ -14,6 +14,7 @@ import type { DecStr } from './money';
 import { D, cents } from './money';
 import { BusinessError, assert, newId, nowISO, requireText } from './core';
 import { CATALOG_THEMES, themeOf, type CustomLayout, type ThemeId } from './catalogThemes';
+import type { ClientQuoteDoc } from './clientQuote';
 
 /* ---------------------------------------------------------------- tipos */
 export const BADGES = ['MAIS VENDIDO', 'LANÇAMENTO', 'OFERTA ESPECIAL', 'EXCLUSIVO', 'ÚLTIMAS UNIDADES', 'COMBO PROMOCIONAL', 'PRESENTE IDEAL', 'DESTAQUE'] as const;
@@ -441,11 +442,62 @@ export function cartTotals(lines: CartLine[], cart: CartSettings) {
 const brl = (d: ReturnType<typeof D>) => `R$ ${d.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
 
 /** Mensagem do WhatsApp com a lista do carrinho. */
-export function cartMessage(catalogName: string, lines: CartLine[], cart: CartSettings, note?: string): string {
+/** Quem pede pelo catálogo (v1.34): nome, sobrenome e CEP obrigatórios. */
+export interface CartCustomer { firstName: string; lastName: string; cep: string }
+
+export const cepDigits = (cep: string) => cep.replace(/\D/g, '');
+export const fmtCep = (cep: string) => { const d = cepDigits(cep); return d.length === 8 ? `${d.slice(0, 5)}-${d.slice(5)}` : cep.trim(); };
+
+/** O que falta preencher para pedir o orçamento (vazio = ok). */
+export function cartCustomerProblems(c: CartCustomer): string[] {
+  const out: string[] = [];
+  if (!c.firstName.trim()) out.push('nome');
+  if (!c.lastName.trim()) out.push('sobrenome');
+  if (cepDigits(c.cep).length !== 8) out.push('CEP (8 números)');
+  return out;
+}
+
+/**
+ * Orçamento preliminar do carrinho no MESMO layout do orçamento enviado ao cliente (v1.34).
+ * Itens com valor a combinar vão nas observações. `images`: fotos já carregadas por item.
+ */
+export function cartQuoteDoc(input: {
+  catalogName: string; lines: CartLine[]; cart: CartSettings; customer: CartCustomer; colors?: Record<ID, string>;
+  images?: Record<ID, string | null>; contact: CatalogContact; today: ISODate; note?: string;
+}): ClientQuoteDoc | null {
+  const t = cartTotals(input.lines, input.cart);
+  const priced = input.lines.filter((l) => l.unitPrice !== null && l.qty > 0);
+  if (!priced.length) return null;
+  const color = (id: ID) => input.colors?.[id]?.trim();
+  const items = priced.map((l) => ({
+    description: `${l.name}${l.type === 'kit' ? ' (kit)' : ''}`, image: input.images?.[l.id] ?? null,
+    materials: color(l.id) ? [`Cor: ${color(l.id)}`] : [], dimensions: null, quantity: l.qty,
+    unitPrice: D(l.unitPrice!), total: cents(D(l.unitPrice!).times(l.qty)), discountPct: D(0), discount: D(0), ready: false,
+  }));
+  const toQuote = input.lines.filter((l) => l.unitPrice === null && l.qty > 0);
+  const notes = [
+    'Orçamento preliminar montado no catálogo: a loja confirma disponibilidade, cores, prazo, frete e pagamento.',
+    toQuote.length ? `Valor a combinar: ${toQuote.map((l) => `${l.qty}x ${l.name}${color(l.id) ? ` (cor: ${color(l.id)})` : ''}`).join(', ')}.` : '',
+    input.note?.trim() ? `Observação: ${input.note.trim()}` : '',
+  ].filter(Boolean).join(' ');
+  const name = `${input.customer.firstName.trim()} ${input.customer.lastName.trim()}`.trim();
+  return {
+    number: 'Prévia', version: 1, issueDate: input.today, validUntil: null,
+    customer: name ? { name, address: cepDigits(input.customer.cep).length === 8 ? `CEP ${fmtCep(input.customer.cep)}` : undefined } : null,
+    items, subtotal: t.subtotal, discount: t.discount, freight: null, freightIncluded: null, pix: null, total: t.total,
+    productionDays: null, paymentTerms: '', notes,
+    contacts: { whatsapp: input.contact.whatsapp, instagram: input.contact.instagram, email: input.contact.email, site: input.contact.site },
+    companyName: input.catalogName, kicker: 'Orçamento preliminar',
+  };
+}
+
+export function cartMessage(catalogName: string, lines: CartLine[], cart: CartSettings, note?: string, customer?: CartCustomer, colors?: Record<ID, string>): string {
   const t = cartTotals(lines, cart);
   const rows = lines.filter((l) => l.qty > 0).map((l) =>
-    `• ${l.qty}x ${l.name}${l.type === 'kit' ? ' (kit)' : ''} — ${l.unitPrice ? `${brl(D(l.unitPrice))} cada = ${brl(D(l.unitPrice).times(l.qty))}` : 'valor a combinar'}`);
-  const out = [`Olá! Montei meu pedido pelo catálogo "${catalogName}":`, '', ...rows, ''];
+    `• ${l.qty}x ${l.name}${l.type === 'kit' ? ' (kit)' : ''}${colors?.[l.id]?.trim() ? ` — cor: ${colors[l.id].trim()}` : ''} — ${l.unitPrice ? `${brl(D(l.unitPrice))} cada = ${brl(D(l.unitPrice).times(l.qty))}` : 'valor a combinar'}`);
+  const out = [`Olá! Montei meu pedido pelo catálogo "${catalogName}":`, ''];
+  if (customer) out.push(`Nome: ${customer.firstName.trim()} ${customer.lastName.trim()}`, `CEP: ${fmtCep(customer.cep)}`, '');
+  out.push(...rows, '');
   out.push(`Subtotal: ${brl(t.subtotal)}`);
   if (t.eligible) out.push(`Desconto de ${D(cart.discountPct!).toString().replace('.', ',')}% (pedido acima de ${brl(D(cart.discountAbove!))}): −${brl(t.discount)}`);
   out.push(`*Total previsto: ${brl(t.total)}*${t.toQuote ? ` + ${t.toQuote} item(ns) a combinar` : ''}`);

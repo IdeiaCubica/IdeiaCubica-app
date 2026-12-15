@@ -171,3 +171,54 @@ describe('v1.33', () => {
     expect(db.titles.filter((t) => t.direction === 'in')).toHaveLength(0);
   });
 });
+
+describe('v1.34', () => {
+  it('Pix copia e cola: BR Code com CRC válido e chave normalizada', async () => {
+    const { pixPayload, crc16 } = await import('./pix');
+    const p = pixPayload({ key: '12.345.678/0001-95', name: 'Ideia Cúbica', city: 'São Paulo', txid: 'ORC-00000015' });
+    expect(p.startsWith('000201')).toBe(true);
+    expect(p).toContain('0014br.gov.bcb.pix011412345678000195');
+    expect(p).toContain('5912IDEIA CUBICA6009SAO PAULO');
+    expect(p).toContain('0511ORC00000015');
+    expect(p.slice(-4)).toBe(crc16(p.slice(0, -4)));
+    expect(crc16('123456789')).toBe('29B1'); // CRC-16/CCITT-FALSE de referência
+  });
+
+  it('frete rateado nas peças: some a linha do frete e o total não muda', async () => {
+    const { buildClientQuote } = await import('./clientQuote');
+    const cli = saveParty(db, { kind: 'cliente', name: 'Ana Lima' });
+    const base = { ...emptyQuoteInput(db.settings), channelId: ch, markupPct: '50', failureRatePct: '0', printHoursPerUnit: 1 };
+    const q = saveQuote(db, { name: 'Duas', customerId: cli.id }, [
+      { name: 'A', input: { ...base, quantity: 2, materials: [{ materialId: fil, qtyPerUnit: 50 }] } },
+      { name: 'B', input: { ...base, quantity: 1, materials: [{ materialId: fil, qtyPerUnit: 100 }] } }]);
+    latestVersion(q).shipping = { originCep: null, destCep: null, lengthCm: 10, widthCm: 10, heightCm: 10, packagingWeightG: 0, clientFreight: { service: 'PAC', price: '20', deliveryMin: 3, deliveryMax: 5 } } as never;
+    const shown = buildClientQuote(db, q, { pixKey: 'pix@ideiacubica.com' });
+    const spread = buildClientQuote(db, q, { showFreight: false });
+    expect(shown.freight?.price?.toString()).toBe('20');
+    expect(shown.pix?.key).toBe('pix@ideiacubica.com');
+    expect(spread.freight).toBeNull();
+    expect(spread.freightIncluded?.delivery).toBe('3 a 5 dias úteis');
+    expect(spread.total.toString()).toBe(shown.total.toString());
+    expect(spread.items.reduce((s, i) => s.plus(i.total), spread.items[0].total.minus(spread.items[0].total)).toString()).toBe(spread.total.toString());
+    expect(spread.subtotal.toString()).toBe(shown.subtotal.plus(20).toString());
+    expect(spread.pix).toBeNull();
+  });
+
+  it('carrinho do catálogo: exige nome, sobrenome e CEP; prévia no layout do orçamento com a cor por item', async () => {
+    const { cartCustomerProblems, cartMessage, cartQuoteDoc } = await import('./catalogo');
+    expect(cartCustomerProblems({ firstName: 'Ana', lastName: '', cep: '0131' })).toEqual(['sobrenome', 'CEP (8 números)']);
+    const who = { firstName: 'Ana', lastName: 'Lima', cep: '01310100' };
+    expect(cartCustomerProblems(who)).toEqual([]);
+    const lines = [{ id: 'a', name: 'Chaveiro', type: 'produto' as const, qty: 3, unitPrice: '10' }, { id: 'b', name: 'Busto', type: 'produto' as const, qty: 1, unitPrice: null }];
+    const cart = { enabled: true, discountAbove: null, discountPct: null } as never;
+    const doc = cartQuoteDoc({ catalogName: 'Natal', lines, cart, customer: who, colors: { a: 'Azul', b: 'Preto' }, contact: { whatsapp: '', phone: '', instagram: '', email: '', site: '' }, today: '2026-12-14' })!;
+    expect(doc.kicker).toBe('Orçamento preliminar');
+    expect(doc.customer).toEqual({ name: 'Ana Lima', address: 'CEP 01310-100' });
+    expect(doc.items.map((i) => [i.description, i.materials, i.total.toString()])).toEqual([['Chaveiro', ['Cor: Azul'], '30']]);
+    expect(doc.notes).toContain('1x Busto (cor: Preto)');
+    const msg = cartMessage('Natal', lines, cart, '', who, { a: 'Azul' });
+    expect(msg).toContain('Nome: Ana Lima');
+    expect(msg).toContain('CEP: 01310-100');
+    expect(msg).toContain('3x Chaveiro — cor: Azul');
+  });
+});

@@ -2,6 +2,8 @@
  * Documento do orçamento enviado ao cliente (A4). Recebe apenas o ClientQuoteDoc,
  * que não contém custos nem dados internos.
  */
+import { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import type { ClientQuoteDoc } from '../../domain/clientQuote';
 import { fmtDate, fmtPhone } from '../../domain/core';
 import { cents, fmtBRL, fmtNum } from '../../domain/money';
@@ -12,6 +14,31 @@ import '../clientQuote.css';
 const fmtUnit = (v: Decimal) => (cents(v).equals(v) ? fmtBRL(v) : fmtBRL(v, 3));
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? '';
+
+/** Quadro do Pix (v1.34): QR Code + chave + copia e cola, em destaque logo abaixo do total. */
+function PixBox({ pix, total }: { pix: NonNullable<ClientQuoteDoc['pix']>; total: Decimal }) {
+  const [qr, setQr] = useState('');
+  useEffect(() => {
+    let alive = true;
+    QRCode.toDataURL(pix.payload, { margin: 1, width: 360, errorCorrectionLevel: 'M' }).then((u) => alive && setQr(u)).catch(() => setQr(''));
+    return () => { alive = false; };
+  }, [pix.payload]);
+  return (
+    <section className="cq-pix" aria-label="Pagamento por Pix">
+      {qr && <img className="cq-pix-qr" src={qr} alt="QR Code Pix" />}
+      <div className="cq-pix-info">
+        <span className="cq-pix-tag">Pague com Pix</span>
+        <b>Aponte a câmera do app do banco para o QR Code</b>
+        <dl>
+          <dt>Chave Pix</dt><dd>{pix.key}</dd>
+          <dt>Favorecido</dt><dd>{pix.name}</dd>
+          <dt>Valor do pedido</dt><dd>{fmtBRL(total)}</dd>
+        </dl>
+        <p className="cq-pix-code"><span>Pix copia e cola</span>{pix.payload}</p>
+      </div>
+    </section>
+  );
+}
 
 export function ClientQuoteDocument({ doc }: { doc: ClientQuoteDoc }) {
   const single = doc.items.length === 1 ? doc.items[0] : null;
@@ -34,7 +61,7 @@ export function ClientQuoteDocument({ doc }: { doc: ClientQuoteDoc }) {
           </div>
         </div>
         <div className="cq-meta">
-          <span className="cq-kicker">Orçamento</span>
+          <span className="cq-kicker">{doc.kicker ?? 'Orçamento'}</span>
           <strong>{doc.number}</strong>
           <dl>
             <dt>Emitido em</dt><dd>{fmtDate(doc.issueDate)}</dd>
@@ -110,9 +137,11 @@ export function ClientQuoteDocument({ doc }: { doc: ClientQuoteDoc }) {
         <div className="cq-total">
           <span>Total do pedido</span>
           <strong>{fmtBRL(doc.total)}</strong>
-          {!doc.freight && <small>Frete não incluso</small>}
+          {doc.freightIncluded ? <small>{doc.freightIncluded.label === 'Frete grátis' ? 'Frete grátis' : 'Frete incluso no valor das peças'}{doc.freightIncluded.delivery ? ` · entrega em ${doc.freightIncluded.delivery} após o envio` : ''}</small>
+            : !doc.freight && <small>Frete não incluso</small>}
         </div>
       </section>
+      {doc.pix && <PixBox pix={doc.pix} total={doc.total} />}
 
       <section className="cq-terms">
         {doc.productionDays !== null && <div><span>Prazo de produção</span><b>até {doc.productionDays} {doc.productionDays === 1 ? 'dia útil' : 'dias úteis'}</b><em>após a aprovação</em></div>}

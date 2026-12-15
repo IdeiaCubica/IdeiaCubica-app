@@ -166,3 +166,13 @@
 .cv-mod-head .cv-btn { flex: 0 0 auto; }
 .cv-sec-title small { font-family: var(--cv-font-body); font-size: 14px; font-weight: 600; color: var(--cv-muted); }
 .cv-mod-title { font-family: var(--cv-font-heading); font-size: clamp(26px, 6cqi, 40px); padding: 22px 16px 0; color: var(--cv-primary); }
+/* v1.34: cor por item, dados de quem pede e orçamento preliminar */
+.cv-color { margin-top: 4px; width: 100%; max-width: 220px; font: inherit; font-size: 0.82rem; padding: 4px 8px; border: 1px solid var(--cv-border); border-radius: 8px; background: var(--cv-surface); color: var(--cv-text); }
+.cv-who { display: grid; grid-template-columns: 1fr 1fr 0.8fr; gap: 8px; margin-top: 10px; }
+.cv-who label { display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; font-weight: 600; color: var(--cv-muted); }
+.cv-who input { font: inherit; font-size: 0.95rem; padding: 8px 10px; border: 1px solid var(--cv-border); border-radius: 10px; background: var(--cv-surface); color: var(--cv-text); min-width: 0; }
+.cv-who input[aria-invalid="true"] { border-color: #d64545; }
+@media (max-width: 560px) { .cv-who { grid-template-columns: 1fr 1fr; } }
+.cv-prelim { max-width: min(96vw, 900px); }
+.cv-prelim .cq-preview { --cq-scale: 0.62; margin-bottom: 12px; }
+@media (max-width: 700px) { .cv-prelim .cq-preview { --cq-scale: 0.4; padding: 8px; } }

@@ -2,6 +2,24 @@
 
 Formato: [versionamento semântico](docs/VERSIONAMENTO.md). Datas no padrão DD/MM/AAAA.
 
+## v1.34.0 — 14/12/2026
+
+### Orçamento para o cliente: Pix em destaque
+- Novo quadro **Pague com Pix** logo abaixo do total: QR Code, chave, favorecido, valor do pedido e o
+  **Pix copia e cola** (BR Code do Banco Central, sem valor fixo, para servir ao sinal ou ao total). O resto do
+  layout não mudou. Preencha a **Chave Pix**, o favorecido e a cidade no “Orçamento para o cliente” (ou em
+  Parâmetros) e marque “Salvar estes textos como padrão”. Sem chave, o quadro não aparece.
+
+### Frete detalhado ou rateado
+- Opção **Mostrar o frete em linha própria**. Desmarcada, o frete é **rateado no valor das peças**
+  (proporcional ao valor de cada uma) e o total diz “Frete incluso no valor das peças”. O total não muda.
+
+### Catálogo: orçamento preliminar e dados de quem pede
+- No carrinho do catálogo, o cliente informa **nome, sobrenome e CEP** (obrigatórios) e pode pedir **outra cor**
+  em cada item. Tudo vai na mensagem do WhatsApp.
+- Botão **Ver orçamento**: o orçamento preliminar abre no **mesmo layout do orçamento enviado ao cliente**
+  (com opção de salvar em PDF). Itens com valor a combinar aparecem nas observações.
+
 ## v1.33.0 — 14/12/2026
 
 ### Editar orçamento já em produção

@@ -12,7 +12,7 @@ import {
   deleteFinishedGood, registerFinishedGood, updateFinishedGood,
 } from './production';
 import { migrate } from './schema';
-import { managementResult, registerSale } from './sales';
+import { managementResult, registerSale, saleEconomics } from './sales';
 import type { DB } from './types';
 import { buildClientQuote } from './clientQuote';
 import { D } from './money';
@@ -610,7 +610,8 @@ describe('Produção e vendas', () => {
     registerSale(db, { date: '2026-02-10', description: fg.description, finishedGoodId: fg.id, quoteId: qs.id, quoteItemId: it.itemId, qty: 3, unitPrice: '50', discount: '0',
       freightCharged: '0', freightCost: '0', channelId: ch.id, feesWithheld: true, payment: { mode: 'avista', accountId, installments: 1, firstDue: '2026-02-10', intervalDays: 30 } });
     expect(finishedGoodBalance(db, fg.id)).toMatchObject({ sold: 3, allocated: 0, available: 1 });
-    expect(itemState(db, qs, it.itemId)).toBe('separado');
+    expect(itemState(db, qs, it.itemId)).toBe('entregue');   // v1.32: venda registrada = entregue
+    expect(qs.status).toBe('concluido');
   });
 
   it('migração: orçamento antigo de uma peça vira items[] e pedidos apontam para a peça', () => {
@@ -667,7 +668,7 @@ describe('Produção e vendas', () => {
     expect(res.status).toBe('estimado');
   });
 
-  it('taxas não retidas geram conta a pagar; retidas reduzem o valor a receber', () => {
+  it('taxas não retidas não geram conta a pagar (só reduzem o resultado); retidas reduzem o valor a receber', () => {
     const { ch } = setupQuote();
     ch.commissionPct = '10';
     const s1 = registerSale(db, { date: '2026-02-10', description: 'X', qty: 1, unitPrice: '100', discount: '0', freightCharged: '0', freightCost: '0',
@@ -676,6 +677,7 @@ describe('Produção e vendas', () => {
     const s2 = registerSale(db, { date: '2026-02-10', description: 'Y', qty: 1, unitPrice: '100', discount: '0', freightCharged: '0', freightCost: '0',
       channelId: ch.id, feesWithheld: false, manualUnitCost: '40', payment: { mode: 'avista', accountId, installments: 1, firstDue: '2026-02-10', intervalDays: 30 } });
     const t2 = db.titles.filter((t) => t.origin.id === s2.id);
-    expect(t2.map((t) => [t.direction, t.amount])).toEqual([['in', '100'], ['out', '10']]);
+    expect(t2.map((t) => [t.direction, t.amount])).toEqual([['in', '100']]);
+    expect(saleEconomics(s2).fees.toString()).toBe('10');
   });
 });

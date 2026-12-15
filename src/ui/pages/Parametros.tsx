@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useStore } from '../store';
 import { navigate } from '../App';
 import type { Overhead, Printer, RoundingRule, SalesChannel } from '../../domain/types';
-import { addMaintenance, depreciationPerHour, overheadRate, saveChannel, saveOverhead, savePrinter, type PrinterInput } from '../../domain/catalog';
+import { addMaintenance, depreciationPerHour, overheadRate, saveChannel, saveOverhead, renamePrinter, savePrinter, type PrinterInput } from '../../domain/catalog';
 import { printerStats } from '../../domain/production';
 import { channelRates, ROUNDING_LABEL } from '../../domain/pricing';
 import { BusinessError, fmtDate, todayISO } from '../../domain/core';
@@ -321,6 +321,8 @@ function Impressoras() {
   const { db, run } = useStore();
   const [edit, setEdit] = useState<Printer | 'nova' | null>(null);
   const [view, setView] = useState<Printer | null>(null);
+  const [renaming, setRenaming] = useState<Printer | null>(null);
+  const [newName, setNewName] = useState('');
   return (
     <div className="card">
       <div className="card-head"><div><h2>Impressoras</h2><p className="muted small">Parâmetros de depreciação, energia e manutenção usados nos orçamentos.</p></div><button className="btn primary" onClick={() => setEdit('nova')}>Nova impressora</button></div>
@@ -333,7 +335,13 @@ function Impressoras() {
           { key: 'm', header: 'Manutenção/h', num: true, render: (p) => p.maintenancePerHour ? fmtBRL(p.maintenancePerHour, 4) : <Badge tone="error">não informado</Badge> },
           { key: 'h', header: 'Horas totais', num: true, render: (p) => fmtNum(printerStats(db, p.id).totalHours, 1) },
           { key: 's', header: 'Taxa de sucesso', num: true, render: (p) => fmtPct(printerStats(db, p.id).successRate) },
+          { key: 'r', header: '', render: (p) => <button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); setNewName(p.name); setRenaming(p); }}>Renomear</button> },
         ]} />
+      {renaming && <Modal title="Renomear impressora" subtitle={renaming.name} onClose={() => setRenaming(null)}
+        footer={<><button className="btn ghost" onClick={() => setRenaming(null)}>Cancelar</button><button className="btn primary" onClick={() => run((d) => renamePrinter(d, renaming.id, newName), 'Impressora renomeada.').then((r) => r.ok && setRenaming(null))}>Salvar nome</button></>}>
+        <TextField label="Novo nome / apelido" required value={newName} onChange={setNewName} placeholder="Ex.: A1 #2" />
+        <p className="small muted">O novo nome aparece em todo o sistema, inclusive em orçamentos e produções já feitos.</p>
+      </Modal>}
       {edit && <PrinterForm item={edit === 'nova' ? undefined : edit} onClose={() => setEdit(null)} onSave={(v, id) => run((d) => savePrinter(d, v, id), 'Impressora salva.').then((r) => r.ok && setEdit(null))} />}
       {view && <PrinterDetail printer={view} onClose={() => setView(null)} onEdit={() => { setEdit(view); setView(null); }} />}
     </div>

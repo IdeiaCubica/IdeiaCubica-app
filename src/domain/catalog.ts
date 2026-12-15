@@ -249,6 +249,22 @@ export function savePrinter(db: DB, input: PrinterInput, id?: ID): Printer {
   return p;
 }
 
+/** Renomeia a impressora (o nome atual aparece em orçamentos, produção e relatórios). */
+export function renamePrinter(db: DB, id: ID, name: string): Printer {
+  const p = byId(db.printers, id, 'Impressora');
+  const clean = requireText(name, 'o nome/apelido da impressora');
+  assert(!db.printers.some((x) => x.id !== id && x.name.trim().toLowerCase() === clean.toLowerCase()), `Já existe uma impressora chamada "${clean}".`);
+  const before = p.name;
+  p.name = clean;
+  audit(db, 'Impressora renomeada', `${before} → ${clean}`);
+  return p;
+}
+
+/** Nome atual da impressora (cai no nome gravado no orçamento se ela foi removida). */
+export function printerName(db: DB, id: ID | undefined | null, fallback?: string | null): string {
+  return (id && db.printers.find((p) => p.id === id)?.name) || fallback || '—';
+}
+
 /**
  * Depreciação por hora = (aquisição − residual) / vida útil em horas produtivas.
  * Retorna null quando falta algum parâmetro (nunca assume zero).

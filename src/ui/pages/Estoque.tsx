@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { navigate } from '../App';
 import type { Lot, MovementType } from '../../domain/types';
-import { adjustInventory, deleteInitialStock, inventoryValue, isUntouchedLot, lotBalance, materialStatement, registerInitialStock, registerLoss, reorderAnalysis, unitCostFromTotal, updateInitialStock } from '../../domain/inventory';
+import { adjustInventory, adjustMaterialStock, deleteInitialStock, inventoryValue, isUntouchedLot, lotBalance, materialStatement, registerInitialStock, registerLoss, reorderAnalysis, unitCostFromTotal, updateInitialStock } from '../../domain/inventory';
 import { materialLabel } from '../../domain/catalog';
 import { fmtDate, todayISO } from '../../domain/core';
 import { D, Decimal, fmtBRL, fmtNum, parseBR, toInputBR } from '../../domain/money';
@@ -91,8 +91,9 @@ export function Estoque({ param }: { param?: string }) {
 
 /** Saldo de cada insumo explicado: compras e estoque inicial menos o que a produção consumiu. */
 function Saldos({ onLots }: { onLots: () => void }) {
-  const { db } = useStore();
+  const { db, run } = useStore();
   const [onlyBalance, setOnlyBalance] = useState(false);
+  const [adjusting, setAdjusting] = useState<{ id: string; label: string; unit: string; qty: string; reason: string } | null>(null);
   const rows = db.materials.filter((m) => m.active || db.lots.some((l) => l.materialId === m.id))
     .map((m) => ({ m, s: materialStatement(db, m.id) }))
     .filter((r) => !onlyBalance || r.s.physical.gt(0));
@@ -112,7 +113,16 @@ function Saldos({ onLots }: { onLots: () => void }) {
           { key: 'r', header: 'Reservado', num: true, render: (r) => r.s.reserved.gt(0) ? q(r.s.reserved, r.m.unit) : '—' },
           { key: 'a', header: 'Disponível', num: true, render: (r) => <b className={r.s.available.lte(0) ? 'err-text' : ''}>{q(r.s.available, r.m.unit)}</b>, sort: (r) => r.s.available.toNumber() },
           { key: 'v', header: 'Valor em estoque', num: true, render: (r) => <>{fmtBRL(r.s.value)}{r.s.avgCost && <div className="muted small">{r.m.unit === 'g' ? `${fmtBRL(perGramToPerKg(r.s.avgCost))}/kg` : `${fmtBRL(r.s.avgCost, 4)}/${r.m.unit}`} médio</div>}</>, sort: (r) => r.s.value.toNumber() },
+          { key: 'x', header: '', render: (r) => <button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); setAdjusting({ id: r.m.id, label: materialLabel(r.m), unit: r.m.unit, qty: toInputBR(Decimal.max(r.s.physical, 0)), reason: '' }); }}>Ajustar saldo</button> },
         ]} />
+      {adjusting && <Modal title="Ajustar saldo do insumo" subtitle={adjusting.label} onClose={() => setAdjusting(null)}
+        footer={<><button className="btn ghost" onClick={() => setAdjusting(null)}>Cancelar</button><button className="btn primary" onClick={() => run((d) => adjustMaterialStock(d, { materialId: adjusting.id, countedQty: parseBR(adjusting.qty)?.toNumber() ?? NaN, reason: adjusting.reason }), 'Saldo ajustado.').then((r) => r.ok && setAdjusting(null))}>Salvar saldo</button></>}>
+        <div className="stack">
+          <NumField label="Quanto você tem hoje" suffix={adjusting.unit} value={adjusting.qty} onChange={(v) => setAdjusting({ ...adjusting, qty: v })} />
+          <TextField label="Motivo (opcional)" value={adjusting.reason} onChange={(v) => setAdjusting({ ...adjusting, reason: v })} placeholder="Ex.: conferência do carretel" />
+          <p className="small muted">O sistema lança o ajuste nos lotes (lotes negativos voltam a zero). Sem lote cadastrado, cria um estoque inicial com o preço de referência do insumo. Falta de estoque nunca trava a produção: só fica sinalizada.</p>
+        </div>
+      </Modal>}
       <div className="card-body"><p className="small muted">
         <b>Saldo físico</b> = comprado + estoque inicial − usado na produção − perdas ± ajustes de inventário. O estoque entra pelas <a href="#/compras">Compras</a> e sai quando a produção é concluída
         (ou quando você registra peças “já produzidas” em Produção → Produções para estoque). <b>Reservado</b> = separado para produções já liberadas. O preço usado nos orçamentos fica em Cadastros (última compra).

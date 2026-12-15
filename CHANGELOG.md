@@ -2,6 +2,43 @@
 
 Formato: [versionamento semântico](docs/VERSIONAMENTO.md). Datas no padrão DD/MM/AAAA.
 
+## v1.32.0 — 14/12/2026
+
+### Concluir orçamento (entregue e pago)
+- Novo botão **Concluir orçamento** no orçamento: para peças que já foram entregues e pagas fora do sistema
+  (ex.: ainda “cliente aprovar”). Escolha a data, a conta e a forma: cada peça pendente vira **venda à vista**
+  (o sinal já pago é aproveitado), vendas do orçamento com saldo em aberto são **baixadas como recebidas** e o
+  orçamento fica **Concluído / entregue**. Pedidos ainda no quadro são concluídos com o material previsto.
+- **Desfazer conclusão** tira a marca (as vendas ficam; cancele em Vendas se precisar).
+- Nova situação **Concluído / entregue**: orçamentos com todas as peças entregues saem de “Em produção”
+  sozinhos (inclusive os antigos, ao abrir o sistema). Peça com venda registrada aparece como **Entregue**.
+
+### Peça produzida para estoque não é venda
+- Botão **É peça para estoque** na peça do orçamento e na conta a receber da peça aprovada (Financeiro):
+  a conta a receber sai e a peça fica “Produzida para estoque (sem venda)”. Se o cliente já pagou, pede o estorno.
+  Use no ORC-00000015 (Funko Golden Retriever).
+
+### Quadro de produção: colunas Entregues e Estoque
+- **Entregues**: pedidos entregues nos últimos 30 dias. Arraste de Produzidas (ou de Estoque) para registrar a entrega.
+- **Estoque**: peças produzidas paradas na fábrica. Arraste de Produzidas para mandar ao estoque.
+
+### Estoque nunca trava a produção
+- **Iniciar produção** com falta de material: reserva o que houver, segue e mostra “falta material” no cartão
+  e em Estoque → Reposição. “Já produzi” (produção para estoque) também não trava: o lote fica negativo.
+- **Ajustar saldo** em Estoque → Saldos: informe quanto você tem de qualquer insumo; o sistema distribui entre
+  os lotes (lotes negativos voltam a zero). Sem lote, cria um estoque inicial com o preço de referência.
+
+### Vendas sem conta a pagar de taxas e frete
+- Taxas do canal (não retidas) e frete pago pela empresa **não geram mais conta a pagar**: estão no pagamento
+  do cliente e só reduzem o resultado da venda. As contas desse tipo em aberto e sem pagamento são canceladas
+  ao abrir o sistema.
+
+### Outros
+- **Renomear** impressora direto na lista (Parâmetros → Impressoras). O nome novo aparece em todo o sistema,
+  inclusive em orçamentos antigos.
+- Orçamentos: filtro por **várias situações** ao mesmo tempo; ao entrar, mostra **Enviado ao cliente**
+  (a escolha fica salva no navegador).
+
 ## v1.31.2 — 14/12/2026
 
 ### Estoque de material pode ficar negativo (sem trava na produção)

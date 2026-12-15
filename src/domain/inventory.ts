@@ -223,6 +223,44 @@ export function adjustInventory(db: DB, input: { lotId: ID; countedQty: number; 
   return mov;
 }
 
+/**
+ * Ajuste do saldo do INSUMO (v1.32): o usuário informa quanto tem e o sistema distribui entre os lotes.
+ * Lotes negativos voltam a zero; sobra entra no lote mais recente; falta sai dos lotes mais antigos.
+ * Sem nenhum lote, cria um lote de estoque inicial com o preço de referência do cadastro.
+ */
+export function adjustMaterialStock(db: DB, input: { materialId: ID; countedQty: number; reason?: string; date?: ISODate }) {
+  const mat = byId(db.materials, input.materialId, 'Material');
+  assert(Number.isFinite(input.countedQty) && input.countedQty >= 0, 'A quantidade em estoque não pode ser negativa.');
+  const reason = input.reason?.trim() || 'Ajuste manual do saldo do insumo';
+  const lots = db.lots.filter((l) => l.materialId === mat.id).sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
+  const before = materialBalance(db, mat.id).physical;
+  if (!lots.length) {
+    if (input.countedQty > 0) {
+      registerInitialStock(db, { materialId: mat.id, qty: input.countedQty, unitCost: mat.referenceCost ?? '0', date: input.date ?? todayISO(), notes: reason });
+    }
+    return;
+  }
+  const adj = (lotId: ID, diff: Decimal) => {
+    if (diff.isZero()) return;
+    addMovement(db, { lotId, type: diff.isPositive() ? 'ajuste_pos' : 'ajuste_neg', qty: diff.abs().toNumber(), date: input.date,
+      ref: { kind: 'inventario' }, key: `inventario:${newId()}`, reason: `Saldo do insumo informado: ${input.countedQty} ${mat.unit}. ${reason}` });
+  };
+  for (const l of lots) { const ph = lotBalance(db, l.id).physical; if (ph.isNegative()) adj(l.id, ph.abs()); }
+  let diff = D(input.countedQty).minus(materialBalance(db, mat.id).physical);
+  if (diff.isPositive()) adj(lots[lots.length - 1].id, diff);
+  else {
+    for (const l of lots) {
+      if (!diff.isNegative()) break;
+      const ph = lotBalance(db, l.id).physical;
+      if (ph.lte(0)) continue;
+      const take = Decimal.min(ph, diff.abs());
+      adj(l.id, take.negated());
+      diff = diff.plus(take);
+    }
+  }
+  audit(db, 'Saldo do insumo ajustado', `${mat.code} ${materialLabel(mat)}: ${before.toString()} → ${input.countedQty} ${mat.unit}. ${reason}`);
+}
+
 export function registerLoss(db: DB, input: { lotId: ID; qty: number; reason: string; date?: ISODate }) {
   const reason = requireText(input.reason, 'o motivo da perda');
   const mov = addMovement(db, { lotId: input.lotId, type: 'perda', qty: input.qty, date: input.date, ref: { kind: 'perda' }, key: `perda:${newId()}`, reason });
@@ -279,6 +317,11 @@ export interface ReorderInfo {
 export function unreservedDemand(db: DB, materialId: ID): Decimal {
   let total = ZERO;
   for (const o of db.orders) {
+    // v1.32: produção liberada com falta — o que não foi reservado continua como demanda.
+    if (o.materialShortage?.length && !['planejada', 'aguardando_material', 'concluida', 'cancelada'].includes(o.status)) {
+      for (const x of o.materialShortage) if (x.materialId === materialId) total = total.plus(D(x.qty));
+      continue;
+    }
     if (o.status !== 'planejada' && o.status !== 'aguardando_material') continue;
     for (const m of o.plannedMaterials) {
       const mid = m.materialId || db.lots.find((l) => l.id === m.lotId)?.materialId;

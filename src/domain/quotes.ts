@@ -330,10 +330,13 @@ export function quoteItemAt(q: Quote, version: number | undefined, itemId?: ID):
   return itemId ? v.items.find((x) => x.itemId === itemId) ?? quoteItems(q).find((x) => x.itemId === itemId) : v.items[0];
 }
 
-export type ItemState = QuoteItemStatus | 'producao' | 'produzido' | 'separado';
+export type ItemState = QuoteItemStatus | 'producao' | 'produzido' | 'separado' | 'entregue';
 export const ITEM_STATE_LABEL: Record<ItemState, string> = {
   aberto: 'Aguardando cliente', aprovado: 'Aprovada', recusado: 'Recusada', producao: 'Em produção', produzido: 'Produzida', separado: 'Pedido aprovado (estoque)',
+  entregue: 'Entregue', estoque: 'Produzida para estoque (sem venda)',
 };
+/** Peça fora da venda: recusada ou produzida para o estoque da empresa (v1.32). */
+export const isInactiveState = (s: ItemState) => s === 'recusado' || s === 'estoque';
 
 export function itemOrder(db: DB, q: Quote, itemId: ID) {
   return db.orders.find((o) => o.quoteId === q.id && (o.quoteItemId ?? quoteItems(q)[0]?.itemId) === itemId && o.status !== 'cancelada');
@@ -349,27 +352,46 @@ export function itemAllocation(db: DB, q: Quote, itemId: ID) {
 
 export function itemState(db: DB, q: Quote, itemId: ID): ItemState {
   const o = itemOrder(db, q, itemId);
-  if (o) return o.status === 'concluida' ? 'produzido' : 'producao';
+  const sold = db.sales.some((s) => s.status === 'ativa' && ((s.quoteId === q.id && s.quoteItemId === itemId) || (!!o && (s.orderId === o.id || (!!o.finishedGoodId && s.finishedGoodId === o.finishedGoodId)))));
+  // Concluídas antes de 01/11/2026 (sem decisão estoque/entregue no quadro) já eram tratadas como entregues.
+  const legacyDelivered = !!o && o.status === 'concluida' && !o.destination && (o.finishedAt ?? '').slice(0, 10) < '2026-11-01';
+  if (o) return o.status === 'concluida' ? (sold || o.destination === 'entregue' || legacyDelivered ? 'entregue' : 'produzido') : 'producao';
   if (itemAllocation(db, q, itemId)) return 'separado';
-  if (db.sales.some((s) => s.status === 'ativa' && s.quoteId === q.id && s.quoteItemId === itemId && s.finishedGoodId)) return 'separado';
+  if (sold) return 'entregue';
   return q.itemStatus?.[itemId] ?? 'aberto';
 }
 
 /** Peça travada para edição: tem pedido ativo ou peças do estoque separadas para ela. */
 export function isItemLocked(db: DB, q: Quote, itemId: ID) {
   const s = itemState(db, q, itemId);
-  return s === 'producao' || s === 'produzido' || s === 'separado';
+  return s === 'producao' || s === 'produzido' || s === 'separado' || s === 'entregue';
 }
 
 /** Situação geral do orçamento, a partir das peças. */
 export function refreshQuoteStatus(db: DB, q: Quote) {
+  q.status = computeQuoteStatus(db, q);
+}
+
+/** Situação calculada das peças. "Concluído" = todas entregues (ou concluído pelo usuário, v1.32). */
+export function computeQuoteStatus(db: DB, q: Quote): QuoteStatus {
+  if (q.closed) return 'concluido';
   const states = quoteItems(q).map((it) => itemState(db, q, it.itemId));
-  const done = (s: ItemState) => s === 'producao' || s === 'produzido' || s === 'separado';
-  const active = states.filter((s) => s !== 'recusado');
-  if (states.length && active.length === 0) q.status = 'recusado';
-  else if (active.length && active.every(done)) q.status = 'convertido';
-  else if (states.some((s) => s === 'aprovado' || done(s))) q.status = 'aprovado';
-  else q.status = q.sentAt ? 'enviado' : 'rascunho';
+  const done = (s: ItemState) => s === 'producao' || s === 'produzido' || s === 'separado' || s === 'entregue';
+  const active = states.filter((s) => !isInactiveState(s));
+  if (states.length && active.length === 0) return states.includes('estoque') ? 'concluido' : 'recusado';
+  if (active.length && active.every((s) => s === 'entregue')) return 'concluido';
+  if (active.length && active.every(done)) return 'convertido';
+  if (states.some((s) => s === 'aprovado' || done(s))) return 'aprovado';
+  return q.sentAt ? 'enviado' : 'rascunho';
+}
+
+/** Ao abrir o sistema: orçamentos "Em produção" já entregues passam a "Concluído" (v1.32). */
+export function refreshDeliveredQuotes(db: DB) {
+  for (const q of db.quotes) {
+    if (!q.versions.length) continue;
+    const next = computeQuoteStatus(db, q);
+    if (next === 'concluido' || q.status === 'convertido' || q.status === 'concluido') q.status = next;
+  }
 }
 
 /** Aprovar, recusar ou reabrir uma peça. Peça vinda do estoque aprovada = "Pedido aprovado": separa as peças prontas. */
@@ -378,6 +400,8 @@ export function setItemStatus(db: DB, quoteId: ID, itemId: ID, status: QuoteItem
   const it = quoteItem(q, itemId);
   const state = itemState(db, q, itemId);
   assert(state !== 'producao' && state !== 'produzido', `A peça "${it.name}" já está em produção. Retorne o pedido para o orçamento antes de mudar a situação.`);
+  assert(state !== 'entregue', `A peça "${it.name}" já foi entregue (há venda registrada). Cancele a venda antes de mudar a situação.`);
+  assert(status !== 'estoque' || !it.finishedGoodId, `"${it.name}" já é uma peça do estoque.`);
   if (it.finishedGoodId) {
     const fg = byId(db.finishedGoods, it.finishedGoodId, 'Peça pronta');
     const alloc = fg.allocations?.find((a) => a.quoteId === q.id && a.itemId === itemId);

@@ -6,7 +6,7 @@ import type { OrderStatus, PieceDimensions, ProductionOrder, Project } from '../
 import {
   ORDER_STATUS_LABEL, QUEUE_STATUSES, addProjectFileVersion, orderBaseInput, byDelivery, cancelOrder, checkAvailability, compareOrder, completeOrder, createManualOrder, deleteOrder, orderDeleteBlock, orderUndoBlockers, orderDestination, produceForStockNow, sendOrderToStock, setOrderImage,
   moveOrderStatus, orderDelivery, orderReservations, productionQueue, queueShortages, reserveOrderMaterials, returnOrderToQuote,
-  saveProject, startOrder, stockEstimate, updateOrderPlanning, addOrderExtraCost, orderExtraTotal, removeOrderExtraCost,
+  saveProject, startOrder, stockEstimate, finishedGoodBalance, updateOrderPlanning, addOrderExtraCost, orderExtraTotal, removeOrderExtraCost,
 } from '../../domain/production';
 import { lotBalance, lotLabel, reorderAnalysis } from '../../domain/inventory';
 import { materialLabel } from '../../domain/catalog';
@@ -66,15 +66,18 @@ export function Producao({ param }: { param?: string }) {
 /* ================================================================== */
 /* Quadro Kanban                                                       */
 /* ================================================================== */
-type Column = 'fila' | 'producao' | 'acabamento' | 'concluidas';
+type Column = 'fila' | 'producao' | 'acabamento' | 'concluidas' | 'entregues' | 'estoque';
 const COLUMNS: { id: Column; title: string; hint: string }[] = [
   { id: 'fila', title: 'A produzir', hint: 'Pela data de entrega: as próximas entregas ficam no topo.' },
   { id: 'producao', title: 'Em produção', hint: 'Imprimindo agora.' },
   { id: 'acabamento', title: 'Acabamento / inspeção', hint: 'Pós-processo e conferência.' },
   { id: 'concluidas', title: 'Produzidas', hint: 'Clique na peça: vai para o estoque ou foi entregue.' },
+  { id: 'entregues', title: 'Entregues', hint: 'Entregues nos últimos 30 dias (venda registrada).' },
+  { id: 'estoque', title: 'Estoque', hint: 'Peças paradas na fábrica (estoque de peças produzidas).' },
 ];
 const NEXT_LABEL: Record<Column, string> = {
   fila: 'Iniciar produção →', producao: 'Enviar para acabamento →', acabamento: 'Concluir (produzida) →', concluidas: 'Estoque ou entregue →',
+  entregues: 'Ver detalhes', estoque: 'Entregar →',
 };
 /** A partir desta data (v1.13) toda peça concluída espera a decisão estoque/entregue no quadro. */
 const columnOf = (o: ProductionOrder): Column | null =>
@@ -93,12 +96,24 @@ function Quadro() {
   const since = addDaysISO(todayISO(), -30);
   // "Produzidas": só as que aguardam a decisão (estoque ou entregue). Concluídas antigas, sem decisão, ficam só no histórico.
   const awaiting = (o: ProductionOrder) => o.status === 'concluida' && !orderDestination(db, o) && ((o.finishedAt ?? '') >= since || (o.finishedAt ?? '') >= DESTINATION_SINCE);
+  // v1.32: "Entregues" (últimos 30 dias) e "Estoque" (peças produzidas ainda paradas na fábrica).
+  const deliveredAt = (o: ProductionOrder) => (o.destinationAt ?? db.sales.filter((s) => s.status === 'ativa' && (s.orderId === o.id || (!!o.finishedGoodId && s.finishedGoodId === o.finishedGoodId))).map((s) => s.date).sort().pop() ?? o.finishedAt ?? '').slice(0, 10);
+  const inStock = (o: ProductionOrder) => {
+    if (o.status !== 'concluida' || orderDestination(db, o) !== 'estoque' || !o.finishedGoodId || !db.finishedGoods.some((g) => g.id === o.finishedGoodId)) return false;
+    const b = finishedGoodBalance(db, o.finishedGoodId);
+    return b.available + b.allocated > 0;
+  };
   const cards: Record<Column, ProductionOrder[]> = {
     fila: productionQueue(db),
     producao: db.orders.filter((o) => columnOf(o) === 'producao').sort(byDelivery),
     acabamento: db.orders.filter((o) => columnOf(o) === 'acabamento').sort(byDelivery),
     concluidas: db.orders.filter(awaiting).sort(byDelivery),
+    entregues: db.orders.filter((o) => o.status === 'concluida' && orderDestination(db, o) === 'entregue' && deliveredAt(o) >= since)
+      .sort((a, b) => deliveredAt(b).localeCompare(deliveredAt(a))),
+    estoque: db.orders.filter(inStock).sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? '')),
   };
+  const colOf = (o: ProductionOrder): Column | null => (Object.keys(cards) as Column[]).find((c) => cards[c].some((x) => x.id === o.id)) ?? columnOf(o);
+  const [selling, setSelling] = useState<ProductionOrder | null>(null);
   const queueHours = cards.fila.reduce((s, o) => s + (o.plannedHours ?? 0), 0);
 
   /** Soltar um cartão numa coluna. A ordem dentro da coluna é sempre a data de entrega. */
@@ -109,17 +124,33 @@ function Quadro() {
   };
   /** Botão do cartão: manda para a próxima etapa (o mesmo que arrastar para a coluna seguinte). */
   const advance = (o: ProductionOrder) => {
-    const from = columnOf(o);
+    const from = colOf(o);
     if (from === 'concluidas') return setDeciding(o);
+    if (from === 'estoque') return setSelling(o);
+    if (from === 'entregues') return setSel(o);
     const next = COLUMNS[COLUMNS.findIndex((c) => c.id === from) + 1];
     if (next) moveTo(o, next.id);
   };
   const moveTo = (o: ProductionOrder, col: Column) => {
-    const from = columnOf(o);
+    const from = colOf(o);
     if (col === from) return;
+    if (from === 'entregues') return void toast('warning', 'Peça já entregue. Para desfazer, cancele a venda em Vendas.');
+    if (col === 'entregues') {
+      if (from === 'concluidas' || from === 'estoque') return setSelling(o);
+      return void toast('warning', 'Conclua a produção antes de entregar (ou use “Concluir orçamento” no orçamento).');
+    }
+    if (col === 'estoque') {
+      if (from === 'concluidas') return void run((d) => sendOrderToStock(d, o.id), `${o.number}: peças no estoque (Estoque → Peças produzidas).`);
+      return void toast('warning', 'Só peças já produzidas vão para o estoque.');
+    }
+    if (from === 'estoque') return void toast('warning', 'A peça já está no estoque. Arraste para “Entregues” para registrar a entrega.');
     if (col === 'fila') return void toast('warning', 'Um pedido já iniciado não volta para “A produzir”.');
     if (col === 'producao') {
-      if (from === 'fila') return void run((d) => startOrder(d, o.id), `${o.number}: produção iniciada (material reservado).`);
+      if (from === 'fila') return void run((d) => startOrder(d, o.id)).then((r) => {
+        if (!r.ok) return;
+        const sh = r.value.shortages;
+        toast(sh.length ? 'warning' : 'success', sh.length ? `${o.number}: produção iniciada com falta de material no estoque (veja Estoque → Reposição).` : `${o.number}: produção iniciada (material reservado).`);
+      });
       return void run((d) => moveOrderStatus(d, o.id, 'em_producao'));
     }
     if (col === 'acabamento') {
@@ -140,6 +171,7 @@ function Quadro() {
         <Kpi label="Em produção" value={cards.producao.length} />
         <Kpi label="Acabamento / inspeção" value={cards.acabamento.length} />
         <Kpi label="Produzidas aguardando destino" value={cards.concluidas.length} hint="clique: estoque ou entregue" accent />
+        <Kpi label="Paradas no estoque" value={cards.estoque.length} hint={`${cards.entregues.length} entregue(s) em 30 dias`} />
       </div>
       <div className="kanban">
         {COLUMNS.map((c) => (
@@ -166,6 +198,7 @@ function Quadro() {
         Em <b>Produzidas</b>, clique na peça para mandar ao <b>estoque de peças produzidas</b> ou registrar a <b>entrega (venda)</b>; ela sai do quadro.
       </p>
       {sel && <OrderModal order={sel} onClose={() => setSel(null)} />}
+      {selling && <SaleForm preset={{ orderId: selling.id }} onClose={() => setSelling(null)} />}
       {deciding && <DestinationDialog order={deciding} onClose={() => setDeciding(null)} onDetails={() => { setSel(deciding); setDeciding(null); }} />}
       {completing && <CompleteForm order={completing} onClose={() => setCompleting(null)} />}
       {measuring && <MeasureDialog order={measuring.order} to="aguardando_acabamento" onClose={() => setMeasuring(null)}
@@ -218,7 +251,8 @@ function KanbanCard({ order: o, dragging, nextLabel, onAdvance, onDragStart, onD
   const { db } = useStore();
   const customer = db.parties.find((p) => p.id === o.customerId);
   const printer = db.printers.find((p) => p.id === o.printerId);
-  const shortage = QUEUE_STATUSES.includes(o.status) && (queueShortages(db).has(o.id) || checkAvailability(db, o).some((a) => a.shortage.gt(0)));
+  const shortage = (QUEUE_STATUSES.includes(o.status) && (queueShortages(db).has(o.id) || checkAvailability(db, o).some((a) => a.shortage.gt(0))))
+    || (!!o.materialShortage?.length && o.status !== 'concluida' && o.status !== 'cancelada');
   const today = todayISO();
   const late = o.dueDate && o.status !== 'concluida' && o.dueDate < today;
   const soon = o.dueDate && !late && o.status !== 'concluida' && o.dueDate <= addDaysISO(today, 3);
@@ -436,7 +470,7 @@ function OrderModal({ order, onClose }: { order: ProductionOrder; onClose: () =>
   const reserveAction = () => run((d) => reserveOrderMaterials(d, o.id)).then((r) => {
     if (!r.ok) return;
     if (r.value.ok) toast('success', 'Material reservado: pronto para produção.');
-    else toast('warning', 'Material insuficiente: ficou "Aguardando material". Nada foi reservado.');
+    else toast('warning', 'Material insuficiente: ficou "Aguardando material". Você pode iniciar a produção mesmo assim — a falta fica sinalizada.');
   });
   const open = !['concluida', 'cancelada'].includes(o.status);
   const kind = purposeOf(o) === 'pedido' ? 'Pedido' : 'Produção para estoque';

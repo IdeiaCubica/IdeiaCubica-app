@@ -63,7 +63,10 @@ describe('Estoque: compras − produção', () => {
     const fg = db.finishedGoods.find((g) => g.orderId === o.id)!;
     expect(fg.qtyProduced).toBe(10);
     expect(fg.location).toBe('prateleira 1');
-    expect(() => produceForStockNow(db, { description: 'X', qtyPlanned: 1, plannedMaterials: [{ materialId: filamentId, qty: 5000 }], plannedHours: 1 })).toThrow(/insuficiente/);
+    // v1.32: falta de material não trava; o que falta sai do lote mais recente, que fica negativo
+    produceForStockNow(db, { description: 'X', qtyPlanned: 1, plannedMaterials: [{ materialId: filamentId, qty: 5000 }], plannedHours: 1 });
+    expect(materialStatement(db, filamentId).physical.toString()).toBe('-4100');
+    expect(lotBalance(db, l2.id).physical.toString()).toBe('-4100');
   });
 });
 

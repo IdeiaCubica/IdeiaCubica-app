@@ -4,8 +4,9 @@
  * Uma venda gera, na mesma transação:
  *   - conta(s) a receber (liquidada se à vista);
  *   - encargos do canal: se retidos pelo canal (marketplace/gateway), o valor a
- *     receber já vem líquido; senão, gera conta a pagar das taxas;
- *   - frete pago pela empresa: conta a pagar.
+ *     receber já vem líquido.
+ * Taxas e frete pago pela empresa não geram conta a pagar (v1.32): estão contidos no
+ * pagamento do cliente e apenas reduzem o resultado da venda.
  * O custo de fabricação da venda é um snapshot: realizado (OP concluída) ou
  * estimado (orçamento), sempre identificado.
  */
@@ -16,7 +17,7 @@ import { categoryByName, cancelTitle, createTitlesFromTerms, settleTitle, titleO
 import { SYS_FIN } from './schema';
 import { channelRates } from './pricing';
 import { compareOrder, finishedGoodBalance, markOrderDelivered } from './production';
-import { quoteItem } from './quotes';
+import { quoteItem, refreshQuoteStatus } from './quotes';
 import { addMovement } from './inventory';
 import { consumeKit } from './deliveryKits';
 import { orderReceivable, provisionOrderReceivable, restoreOrderAdvance, syncQuoteApprovalReceivables, takeAllocationAdvance, takeApprovalAdvance, takeOrderAdvance } from './orderReceivables';
@@ -181,20 +182,8 @@ function applySale(db: DB, inputIn: SaleInput, existing?: Sale): Sale {
       partyId: input.customerId, projectId: input.projectId, origin: { kind: 'venda', id: sale.id }, terms: input.payment,
     });
   }
-  if (!input.feesWithheld && fees.gt(0)) {
-    createTitlesFromTerms(db, {
-      direction: 'out', description: `Taxas da venda ${sale.number}`, categoryId: categoryByName(db, SYS_FIN.taxasVenda).id, amount: fees,
-      competenceDate: input.date, projectId: input.projectId, origin: { kind: 'venda', id: sale.id },
-      terms: { mode: 'aprazo', installments: 1, firstDue: input.date, intervalDays: 30 },
-    });
-  }
-  if (freightCost.gt(0)) {
-    createTitlesFromTerms(db, {
-      direction: 'out', description: `Frete da venda ${sale.number}`, categoryId: categoryByName(db, SYS_FIN.freteVenda).id, amount: freightCost,
-      competenceDate: input.date, projectId: input.projectId, origin: { kind: 'venda', id: sale.id },
-      terms: { mode: 'aprazo', installments: 1, firstDue: input.date, intervalDays: 30 },
-    });
-  }
+  // v1.32: taxas do canal e frete pago NÃO geram conta a pagar — saem do que o cliente paga e só
+  // reduzem o resultado (saleEconomics: receita − encargos ± frete − custo).
   if (existing) {
     Object.assign(existing, sale, { editedAt: nowISO() });
     return existing;
@@ -202,8 +191,20 @@ function applySale(db: DB, inputIn: SaleInput, existing?: Sale): Sale {
   db.sales.push(sale);
   // Peça entregue: sai da coluna "Produzidas" do Kanban.
   for (const oid of new Set([input.orderId, fgItem?.orderId].filter(Boolean) as ID[])) markOrderDelivered(db, oid);
+  refreshSaleQuotes(db, sale);
   audit(db, 'Venda registrada', `${sale.number}: R$ ${gross.toFixed(2)}`);
   return sale;
+}
+
+/** v1.32: a situação do orçamento acompanha a entrega (todas as peças entregues = Concluído). */
+function refreshSaleQuotes(db: DB, s: Sale) {
+  const ids = new Set<ID>();
+  if (s.quoteId) ids.add(s.quoteId);
+  const o = s.orderId ? db.orders.find((x) => x.id === s.orderId) : undefined;
+  if (o?.quoteId) ids.add(o.quoteId);
+  const fgOrder = s.finishedGoodId ? db.orders.find((x) => x.finishedGoodId === s.finishedGoodId) : undefined;
+  if (fgOrder?.quoteId) ids.add(fgOrder.quoteId);
+  for (const id of ids) { const q = db.quotes.find((x) => x.id === id); if (q && q.versions.length) refreshQuoteStatus(db, q); }
 }
 
 export function cancelSale(db: DB, saleId: ID, reason: string) {
@@ -233,6 +234,7 @@ export function cancelSale(db: DB, saleId: ID, reason: string) {
     const q = db.quotes.find((x) => x.id === s.quoteId);
     if (q) syncQuoteApprovalReceivables(db, q);
   }
+  refreshSaleQuotes(db, s);
   audit(db, 'Venda cancelada', `${s.number} — ${why}`);
 }
 

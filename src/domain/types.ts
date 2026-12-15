@@ -520,9 +520,11 @@ export interface DeliveryKit {
 }
 
 /** Situação de cada peça (não versionada). "producao" é derivada do pedido ativo. */
-export type QuoteItemStatus = 'aberto' | 'aprovado' | 'recusado';
+/** 'estoque' (v1.32) = a peça foi produzida para o estoque da empresa, não é venda (sai de Contas a receber). */
+export type QuoteItemStatus = 'aberto' | 'aprovado' | 'recusado' | 'estoque';
 
-export type QuoteStatus = 'rascunho' | 'enviado' | 'aprovado' | 'recusado' | 'convertido';
+/** 'concluido' (v1.32) = todas as peças entregues, ou concluído pelo usuário (entregue e pago). */
+export type QuoteStatus = 'rascunho' | 'enviado' | 'aprovado' | 'recusado' | 'convertido' | 'concluido';
 export interface ShippingBox { lengthCm: number | null; widthCm: number | null; heightCm: number | null; packagingWeightG: number | null }
 
 export interface QuoteShipping extends ShippingBox {
@@ -547,6 +549,8 @@ export interface Quote {
   itemStatus?: Record<ID, QuoteItemStatus>;
   /** Orçamento já enviado ao cliente (documento gerado). */
   sentAt?: ISODateTime;
+  /** Concluído pelo usuário (v1.32): peças entregues e pagas; o que estava em aberto foi baixado como recebido. */
+  closed?: { at: ISODateTime; date: ISODate; accountId?: ID; note?: string };
 }
 
 /* ------------------------------------------------------------------ */
@@ -618,6 +622,8 @@ export interface ProductionOrder {
     /** Purga por cor (v1.29). `purgeG` é a soma. Cada cor entra no estoque de purgas. */
     purges?: OrderPurge[];
   };
+  /** Falta de material ao liberar a produção (v1.32): a produção segue e o sistema sinaliza. */
+  materialShortage?: { materialId: ID; qty: number }[];
   /** Gastos não previstos lançados no acabamento (ex.: cordão comprado depois). Entram no custo real (v1.29). */
   extraCosts?: OrderExtraCost[];
 }

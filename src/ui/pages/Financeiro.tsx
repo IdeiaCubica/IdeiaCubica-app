@@ -6,7 +6,7 @@ import { accountBalance, cancelTitle, cashBalance, cashFlowByMonth, cashNeed, cr
 import { finishedGoodBalance } from '../../domain/production';
 import { breakEven, cancelSale, managementResult, orderPaymentSplit, receiveOrderDownPayment, receiveSaleDownPayment, registerSale, resolveSaleCost, resultByProject, saleEconomics, saleEditBlock, salePaymentSplit, saleStatus, updateSale } from '../../domain/sales';
 import { channelRates } from '../../domain/pricing';
-import { itemState, latestVersion, quoteItem, quoteItemAt, quoteItems } from '../../domain/quotes';
+import { itemState, latestVersion, quoteItem, quoteItemAt, quoteItems, setItemStatus } from '../../domain/quotes';
 import { kitUnitCost } from '../../domain/deliveryKits';
 import { addDays, fmtDate, todayISO } from '../../domain/core';
 import { D, Decimal, ZERO, cents, fmtBRL, fmtPct, parseBR, sum } from '../../domain/money';
@@ -206,6 +206,16 @@ export function TitleModal({ title, onClose }: { title: FinTitle; onClose: () =>
     const reason = await confirm({ title: 'Cancelar título?', danger: true, confirmLabel: 'Cancelar título', reasonLabel: 'Motivo', text: t.origin.kind !== 'manual' ? `Este título foi gerado por uma ${t.origin.kind}. Prefira cancelar a ${t.origin.kind} de origem para manter estoque e financeiro consistentes.` : 'O título deixará de compor saldos e resultados.' });
     if (reason) run((d) => cancelTitle(d, t.id, reason), 'Título cancelado.');
   };
+  // v1.32: conta de peça aprovada que na verdade foi produzida para o estoque (não é venda).
+  const approvalQuote = t.origin.kind === 'aprovacao' && t.status !== 'cancelado' ? db.quotes.find((q) => quoteItems(q).some((it) => it.itemId === t.origin.id)) : undefined;
+  const toStock = async () => {
+    if (!approvalQuote) return;
+    const ok = await confirm({ title: 'É peça produzida para estoque?', confirmLabel: 'Sim, é para estoque',
+      text: `A peça de ${approvalQuote.number} deixa de ser venda: a conta a receber sai e a peça fica como “Produzida para estoque (sem venda)” no orçamento. Se o cliente já pagou algo, estorne antes.` });
+    if (ok === null) return;
+    const r = await run((d) => setItemStatus(d, approvalQuote.id, t.origin.id!, 'estoque'), 'Peça marcada como estoque: a conta a receber saiu.');
+    if (r.ok) onClose();
+  };
   const cat = db.finCategories.find((c) => c.id === t.categoryId);
   const [editing, setEditing] = useState(false);
   const coreEditable = t.origin.kind === 'manual' && titlePaid(t).isZero();
@@ -215,6 +225,7 @@ export function TitleModal({ title, onClose }: { title: FinTitle; onClose: () =>
   return (
     <Modal wide title={t.description} subtitle={`${t.direction === 'in' ? 'Conta a receber' : 'Conta a pagar'} · ${cat?.name} (${cat ? NATURE_LABEL[cat.nature] : ''})`} onClose={onClose}
       footer={<><button className="btn ghost" onClick={onClose}>Fechar</button>{t.status !== 'cancelado' && titlePaid(t).isZero() && t.origin.kind !== 'pedido' && t.origin.kind !== 'separacao' && t.origin.kind !== 'aprovacao' && <button className="btn danger" onClick={cancel}>Cancelar título</button>}
+        {approvalQuote && <button className="btn secondary" onClick={toStock}>É peça para estoque</button>}
         {t.status !== 'cancelado' && !editing && <button className="btn secondary" onClick={() => setEditing(true)}>Editar</button>}</>}>
       <div className="stack">
         {t.status === 'cancelado' && <Alert tone="error" title="Cancelado">{t.cancelReason}</Alert>}
@@ -547,7 +558,7 @@ export function SaleForm({ onClose, preset, sale }: { onClose: () => void; prese
           <NumField label="Desconto total" suffix="R$" value={f.discount} onChange={set('discount')} />
           <SelectField label="Canal de venda" value={f.channelId} onChange={set('channelId')} placeholder="— sem encargos —" options={db.channels.map((c) => ({ value: c.id, label: c.name }))} />
           <NumField label="Frete cobrado do cliente" suffix="R$" value={f.freightCharged} onChange={set('freightCharged')} />
-          <NumField label="Frete pago pela empresa" suffix="R$" value={f.freightCost} onChange={set('freightCost')} hint="Gera conta a pagar" />
+          <NumField label="Frete pago pela empresa" suffix="R$" value={f.freightCost} onChange={set('freightCost')} hint="Não gera conta a pagar: só reduz o resultado da venda" />
         </div>
         <Check label="Encargos retidos pelo canal (marketplace/gateway repassa o valor líquido)" checked={f.feesWithheld} onChange={set('feesWithheld')} />
         {!sale && db.deliveryKits.length > 0 && <div className="grid g3">

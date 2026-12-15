@@ -8,7 +8,7 @@
 import type { Category, DB, FinCategory } from './types';
 import { BusinessError, newId } from './core';
 import { ensureCategorySiglas } from './catalog';
-import { compactQuoteImages, migrateQuoteItems } from './quotes';
+import { compactQuoteImages, migrateQuoteItems, refreshDeliveredQuotes } from './quotes';
 
 const cat = (name: string, isFilament = false): Category => ({ id: newId(), name, isFilament, active: true });
 const fin = (name: string, direction: 'in' | 'out', nature: FinCategory['nature'], system = false): FinCategory =>
@@ -115,6 +115,17 @@ export function migrate(raw: unknown): DB {
     db.counters.quote = Math.max(db.counters.quote ?? 0, 202);
     db.settings.codeDigits = { ...db.settings.codeDigits, quote: 8 };
   });
+  once(db, 'v1.32-venda-sem-conta-a-pagar', () => {
+    // Taxas e frete de vendas deixam de ser contas a pagar: cancela as que ainda estão em aberto sem pagamento.
+    for (const t of db.titles) {
+      if (t.origin.kind !== 'venda' || t.direction !== 'out' || t.status !== 'aberto') continue;
+      if (t.settlements.some((x) => !x.reversed)) continue;
+      t.status = 'cancelado';
+      t.cancelReason = 'v1.32: taxas e frete da venda não geram conta a pagar (já reduzem o resultado da venda).';
+    }
+  });
+  // v1.32: orçamentos com todas as peças entregues saem de "Em produção" e ficam "Concluído".
+  refreshDeliveredQuotes(db);
   // Idempotente e barato: roda sempre, para que dados antigos e importações fiquem compactos.
   compactAllQuoteImages(db);
   return db;

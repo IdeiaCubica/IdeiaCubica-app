@@ -240,14 +240,18 @@ export function createManualOrder(db: DB, input: {
 export function produceForStockNow(db: DB, input: Parameters<typeof createManualOrder>[1] & { location?: string }): ProductionOrder {
   assert(input.plannedMaterials.length > 0, 'Informe o material usado para baixar do estoque.');
   const o = createManualOrder(db, { ...input, purpose: 'estoque' });
-  const r = reserveOrderMaterials(db, o.id);
-  if (!r.ok) {
-    const desc = r.shortages.map((s) => { const m = db.materials.find((x) => x.id === s.materialId); return `${m ? materialLabel(m) : 'material'}: faltam ${s.shortage.toString()} ${m?.unit ?? ''}`; }).join('; ');
-    throw new BusinessError(`Estoque insuficiente para baixar o material (${desc}). Registre a compra ou o estoque inicial antes.`);
-  }
+  // v1.32: falta de estoque não bloqueia; o que faltar sai do lote mais recente (que fica negativo).
+  const r = reserveOrderMaterials(db, o.id, { allowShortage: true });
   startOrder(db, o.id);
+  const used = new Map(orderReservations(db, o.id).map((x) => [x.lotId, x.qty]));
+  for (const s of r.shortages) {
+    const lots = db.lots.filter((l) => l.materialId === s.materialId).sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
+    const last = lots[lots.length - 1];
+    if (!last) { const m = db.materials.find((x) => x.id === s.materialId); throw new BusinessError(`${m ? materialLabel(m) : 'Material'} não tem nenhum lote no estoque. Registre a compra ou o estoque inicial (pode ser com quantidade zero) para saber o custo.`); }
+    used.set(last.id, (used.get(last.id) ?? ZERO).plus(s.shortage));
+  }
   completeOrder(db, o.id, {
-    materials: orderReservations(db, o.id).map((x) => ({ lotId: x.lotId, qty: x.qty.toNumber() })),
+    materials: [...used.entries()].map(([lotId, qty]) => ({ lotId, qty: qty.toNumber() })),
     hours: input.plannedHours ?? 0, qtyApproved: input.qtyPlanned, qtyRejected: 0, laborMinutes: null, failures: [], notes: input.notes, location: input.location,
   });
   // "Já produzi": as peças já estão na prateleira (não passam pela decisão do Kanban).
@@ -330,12 +334,14 @@ export function checkAvailability(db: DB, order: ProductionOrder) {
  * Reserva o material previsto. Linhas sem lote fixo são atendidas pelos lotes
  * do material por ordem de entrada (FIFO), podendo dividir entre lotes.
  * Se faltar material, a OP fica "Aguardando material" e nada é reservado (tudo ou nada).
+ * Com `allowShortage` (v1.32: a produção nunca para por falta de estoque), reserva o que houver,
+ * segue como "pronta" e devolve as faltas para o sistema sinalizar.
  */
-export function reserveOrderMaterials(db: DB, orderId: ID): { ok: boolean; shortages: { materialId: ID; shortage: Decimal }[] } {
+export function reserveOrderMaterials(db: DB, orderId: ID, opts: { allowShortage?: boolean } = {}): { ok: boolean; shortages: { materialId: ID; shortage: Decimal }[] } {
   const o = byId(db.orders, orderId, 'Ordem');
   assert(['planejada', 'aguardando_material'].includes(o.status), 'Somente ordens planejadas ou aguardando material podem reservar.');
   const shortages = checkAvailability(db, o).filter((c) => c.shortage.gt(0));
-  if (shortages.length) {
+  if (shortages.length && !opts.allowShortage) {
     o.status = 'aguardando_material';
     audit(db, 'OP aguardando material', o.number);
     return { ok: false, shortages };
@@ -353,22 +359,36 @@ export function reserveOrderMaterials(db: DB, orderId: ID): { ok: boolean; short
       remaining = remaining.minus(take);
     }
   }
-  for (const [lotId, qty] of toReserve) reserve(db, lotId, qty.toNumber(), o.id);
+  for (const [lotId, qty] of toReserve) if (qty.gt(0)) reserve(db, lotId, qty.toNumber(), o.id);
   o.status = 'pronta';
+  if (shortages.length) {
+    o.materialShortage = shortages.map((x) => ({ materialId: x.materialId, qty: x.shortage.toNumber() }));
+    audit(db, 'Produção liberada com falta de material', `${o.number}: ${shortageText(db, shortages)}`);
+    return { ok: true, shortages };
+  }
+  delete o.materialShortage;
   audit(db, 'Material reservado', o.number);
   return { ok: true, shortages: [] };
 }
 
-export function startOrder(db: DB, orderId: ID) {
+/** Texto curto das faltas: "PLA Branco: faltam 120 g; …". */
+export function shortageText(db: DB, shortages: { materialId: ID; shortage: Decimal }[]) {
+  return shortages.map((s) => { const m = db.materials.find((x) => x.id === s.materialId); return `${m ? materialLabel(m) : 'material'}: faltam ${s.shortage.toString()} ${m?.unit ?? ''}`; }).join('; ');
+}
+
+/** Inicia a produção. Retorna a falta de material (vazia quando havia tudo). */
+export function startOrder(db: DB, orderId: ID): { shortages: { materialId: ID; shortage: Decimal }[] } {
   const o = byId(db.orders, orderId, 'Ordem');
+  let shortages: { materialId: ID; shortage: Decimal }[] = [];
   if (o.status === 'planejada' || o.status === 'aguardando_material') {
-    const r = reserveOrderMaterials(db, orderId);
-    if (!r.ok) throw new BusinessError('Material insuficiente para iniciar. Registre a compra ou ajuste o estoque.');
+    // v1.32: falta de estoque não impede a produção; fica sinalizada na OP e em Reposição.
+    shortages = reserveOrderMaterials(db, orderId, { allowShortage: true }).shortages;
   }
   assert(o.status === 'pronta', `Não é possível iniciar uma ordem com status "${ORDER_STATUS_LABEL[o.status]}".`);
   o.status = 'em_producao';
   o.startedAt = nowISO();
   audit(db, 'Produção iniciada', o.number);
+  return { shortages };
 }
 
 export function moveOrderStatus(db: DB, orderId: ID, to: 'aguardando_acabamento' | 'em_inspecao' | 'em_producao') {

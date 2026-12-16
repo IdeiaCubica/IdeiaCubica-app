@@ -631,6 +631,8 @@ export interface ProductionOrder {
     pieceWeightG: number | null; purgeG: number | null; skipped: boolean; at: ISODateTime;
     /** Purga por cor (v1.29). `purgeG` é a soma. Cada cor entra no estoque de purgas. */
     purges?: OrderPurge[];
+    /** Insumos cadastrados acrescentados na medição, que não estavam no orçamento (v1.36): quantidade do lote inteiro, sem a purga. */
+    extras?: { materialId: ID; qty: number }[];
   };
   /** Falta de material ao liberar a produção (v1.32): a produção segue e o sistema sinaliza. */
   materialShortage?: { materialId: ID; qty: number }[];

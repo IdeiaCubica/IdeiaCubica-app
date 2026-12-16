@@ -2,6 +2,19 @@
 
 Formato: [versionamento semântico](docs/VERSIONAMENTO.md). Datas no padrão DD/MM/AAAA.
 
+## v1.36.0 — 16/12/2026
+
+### Medição: acrescentar insumos que não estavam no orçamento
+- Ao mover de **Em produção → Acabamento/Inspeção** (ou em “Corrigir medição”), o novo bloco **Insumos acrescentados**
+  permite escolher **qualquer insumo cadastrado** (outro filamento, ímã, tinta, argola…) e informar a **quantidade usada
+  no lote** e, se for filamento, a **purga**. A tela mostra o custo desses insumos.
+- A purga dos filamentos acrescentados entra no estoque de Purgas; a purga dos filamentos do orçamento continua
+  no filamento de cada cor.
+- **Resultado novo:** o *Reajustado* do pedido passa a somar os insumos acrescentados (quantidade + purga) ao filamento
+  medido, ao mesmo preço vendido — mostrando o resultado e a margem reais e o preço sugerido para os próximos orçamentos.
+- **Conclusão:** o consumo real já vem preenchido com os insumos acrescentados (lote mais novo com saldo), para baixar
+  o estoque certo.
+
 ## v1.35.0 — 14/12/2026
 
 ### Financeiro → Projeção

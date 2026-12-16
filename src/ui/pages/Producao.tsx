@@ -13,7 +13,7 @@ import { materialLabel } from '../../domain/catalog';
 import { ImagePicker } from '../components/ImagePicker';
 import { DimensionsFields } from '../components/DimensionsFields';
 import { cancelSale, saleEconomics } from '../../domain/sales';
-import { quoteItemAt, quoteItems } from '../../domain/quotes';
+import { materialCostPolicy, quoteItemAt, quoteItems } from '../../domain/quotes';
 import { clientQuoteSettings } from '../../domain/clientQuote';
 import { fmtDuration } from '../../domain/conversions';
 import { BusinessError, addDays as addDaysISO, fmtDate, fmtDateTime, todayISO } from '../../domain/core';
@@ -22,7 +22,7 @@ import { Alert, Badge, Check, Combobox, DataTable, DateField, Empty, Field, Kpi,
 import { QUOTE_STATUS } from './Orcamentos';
 import { SaleForm, TitleModal } from './Financeiro';
 import { DESTINATION_SINCE, orderPayment } from '../../domain/orderReceivables';
-import { measuredConsumption, measuredFilamentTotal, orderFilamentColors, orderPurgeReport, orderResult, plannedFilamentPerUnit, recordMeasurement, type ResultColumn } from '../../domain/medicao';
+import { measuredConsumption, measuredExtras, measuredFilamentTotal, orderFilamentColors, orderPurgeReport, orderResult, plannedFilamentPerUnit, recordMeasurement, type ResultColumn } from '../../domain/medicao';
 
 type Tab = 'quadro' | 'pedidos' | 'estoque' | 'ordens' | 'projetos';
 const STATUS_TONE: Record<OrderStatus, Tone> = {
@@ -690,6 +690,19 @@ function MeasureDialog({ order, to, onClose, onDone }: { order: ProductionOrder;
     const colors = orderFilamentColors(db, order);
     return colors.map((c) => ({ color: c.color, materialId: c.materialId, g: br(saved?.find((p) => p.materialId === c.materialId || p.color.toLowerCase() === c.color.toLowerCase())?.g) }));
   });
+  // v1.36: insumos cadastrados acrescentados (não estavam no orçamento): quantidade do lote + purga.
+  const [extras, setExtras] = useState<{ materialId: string; qty: string; purge: string }[]>(() =>
+    (order.measured?.extras ?? []).map((e) => ({ materialId: e.materialId, qty: br(e.qty), purge: br(order.measured?.purges?.find((p) => p.materialId === e.materialId)?.g) })));
+  const quoteMatIds = new Set(purges.map((p) => p.materialId));
+  const extraOptions = db.materials.filter((m) => m.active || extras.some((e) => e.materialId === m.id))
+    .map((m) => ({ value: m.id, label: `${m.code} · ${materialLabel(m)} (${m.unit})` }));
+  const setE = (i: number, p: Partial<{ materialId: string; qty: string; purge: string }>) => setExtras((r) => r.map((x, k) => (k === i ? { ...x, ...p } : x)));
+  const extraCost = extras.reduce((s, e) => {
+    const m = db.materials.find((x) => x.id === e.materialId);
+    const c = m ? materialCostPolicy(db, m.id).unitCost : null;
+    const q = (num(e.qty) ?? 0) + (m?.unit === 'g' ? num(e.purge) ?? 0 : 0);
+    return c ? s.plus(c.times(q)) : s;
+  }, ZERO);
   const purgeTotal = purges.reduce((s, p) => s + (num(p.g) ?? 0), 0);
   const [skip, setSkip] = useState(false);
   const weight = num(w);
@@ -699,7 +712,12 @@ function MeasureDialog({ order, to, onClose, onDone }: { order: ProductionOrder;
   const setP = (i: number, p: Partial<{ color: string; g: string }>) => setPurges((r) => r.map((x, k) => (k === i ? { ...x, ...p } : x)));
   const submit = () => run((d) => recordMeasurement(d, order.id, {
     pieceWeightG: skip ? null : weight, purgeG: skip ? null : purgeTotal, skip,
-    purges: skip ? undefined : purges.filter((p) => (num(p.g) ?? 0) > 0).map((p) => ({ color: p.color, materialId: p.materialId, g: num(p.g) ?? 0 })),
+    purges: skip ? undefined : [
+      ...purges.filter((p) => (num(p.g) ?? 0) > 0).map((p) => ({ color: p.color, materialId: p.materialId, g: num(p.g) ?? 0 })),
+      ...extras.filter((e) => e.materialId && (num(e.purge) ?? 0) > 0 && db.materials.find((m) => m.id === e.materialId)?.unit === 'g')
+        .map((e) => { const m = db.materials.find((x) => x.id === e.materialId)!; return { color: m.filament?.color || m.name, materialId: m.id, g: num(e.purge) ?? 0 }; }),
+    ],
+    extras: skip ? undefined : extras.filter((e) => e.materialId).map((e) => ({ materialId: e.materialId, qty: num(e.qty) ?? 0 })),
   }, to),
     skip ? (moving ? `${order.number}: seguiu sem medição.` : 'Medição não informada.') : (moving ? `${order.number}: medição registrada e enviado para ${to === 'em_inspecao' ? 'inspeção' : 'acabamento'}.` : 'Medição registrada.'))
     .then((r) => r.ok && onDone());
@@ -721,7 +739,27 @@ function MeasureDialog({ order, to, onClose, onDone }: { order: ProductionOrder;
               </div>
             );
           })}
-          {purges.length > 0 && <div className="row" style={{ justifyContent: 'flex-end' }}><span className="small">Purga total do lote: <b>{fmtNum(purgeTotal)} g</b></span></div>}
+          {purges.length > 0 && <div className="row" style={{ justifyContent: 'flex-end' }}><span className="small">Purga dos filamentos do orçamento: <b>{fmtNum(purgeTotal)} g</b></span></div>}
+          <p className="section-title" style={{ margin: '6px 0 0' }}>Insumos acrescentados (não estavam no orçamento)</p>
+          <p className="small muted" style={{ margin: 0 }}>Usou outro filamento, ímã, tinta, argola…? Escolha o insumo cadastrado e informe quanto foi usado no lote inteiro (e a purga, se for filamento). Entra na baixa de estoque da conclusão e no resultado reajustado.</p>
+          {extras.map((e, i) => {
+            const m = db.materials.find((x) => x.id === e.materialId);
+            return (
+              <div key={i} className="grid g4" style={{ alignItems: 'end' }}>
+                <div style={{ gridColumn: 'span 2' }}><SelectField label="Insumo cadastrado" value={e.materialId} onChange={(v) => setE(i, { materialId: v })} placeholder="— escolha o insumo —" options={extraOptions}
+                  hint={m && quoteMatIds.has(m.id) ? 'Já está no orçamento: a quantidade informada aqui é adicional.' : undefined} /></div>
+                <NumField label="Quantidade usada (lote)" suffix={m?.unit ?? ''} value={e.qty} onChange={(v) => setE(i, { qty: v })} />
+                <div className="row" style={{ gap: 6, flexWrap: 'nowrap', alignItems: 'end' }}>
+                  {m?.unit === 'g' ? <NumField label="Purga" suffix="g" value={e.purge} onChange={(v) => setE(i, { purge: v })} /> : <span className="grow" />}
+                  <button type="button" className="btn ghost sm" onClick={() => setExtras((r) => r.filter((_, k) => k !== i))} aria-label={`Remover insumo ${i + 1}`}>✕</button>
+                </div>
+              </div>
+            );
+          })}
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <button type="button" className="btn secondary sm" onClick={() => setExtras((r) => [...r, { materialId: '', qty: '', purge: '' }])}>+ Acrescentar insumo</button>
+            {extraCost.gt(0) && <span className="small">Custo dos insumos acrescentados: <b>{fmtBRL(extraCost)}</b></span>}
+          </div>
         </fieldset>
         {!skip && realPerUnit && <Alert tone={diff !== null && diff > 0.05 ? 'warning' : 'info'}>
           Filamento real por peça: <b>{fmtNum(realPerUnit)} g</b>{planned ? <> (previsto {fmtNum(planned)} g{diff !== null ? <> · <b>{diff > 0 ? '+' : ''}{fmtPct(diff)}</b></> : null})</> : null}.
@@ -748,7 +786,8 @@ function PieceResult({ order }: { order: ProductionOrder }) {
   return (
     <>
       <h3>Resultado da peça</h3>
-      {m && !m.skipped && <p className="small muted" style={{ margin: 0 }}>Medição: {fmtNum(m.pieceWeightG)} g por peça + {fmtNum(m.purgeG ?? 0)} g de purga no lote ({fmtDateTime(m.at)}).</p>}
+      {m && !m.skipped && <p className="small muted" style={{ margin: 0 }}>Medição: {fmtNum(m.pieceWeightG)} g por peça + {fmtNum(m.purgeG ?? 0)} g de purga no lote ({fmtDateTime(m.at)}).
+        {m.extras?.length ? <> Insumos acrescentados: {measuredExtras(db, order).map((e) => { const mat = db.materials.find((x) => x.id === e.materialId); return `${mat ? materialLabel(mat) : '?'} ${fmtNum(e.qty)} ${mat?.unit ?? ''}`; }).join(', ')} (entram no Reajustado).</> : null}</p>}
       <div className="card"><table className="tbl"><thead><tr><th>Por pedido ({r.qty} peça{r.qty === 1 ? '' : 's'})</th>{cols.map((x) => <th key={x.key} className="num">{x.label}<div className="small muted" style={{ fontWeight: 400 }}>{x.hint}</div></th>)}</tr></thead><tbody>
         <tr><td>Filamento por peça</td>{cols.map((x) => <td key={x.key} className="num">{cell(x.c, (c) => (c.filamentPerUnitG ? `${fmtNum(c.filamentPerUnitG)} g` : '—'))}</td>)}</tr>
         <tr><td>Custo por peça</td>{cols.map((x) => <td key={x.key} className="num">{cell(x.c, (c) => fmtBRL(c.unitCost))}</td>)}</tr>
@@ -777,7 +816,9 @@ function CompleteForm({ order: orderIn, onClose }: { order: ProductionOrder; onC
     const base = res.length ? res.map((r) => ({ lotId: r.lotId, qty: r.qty.toNumber() }))
       : order.plannedMaterials.map((m) => ({ lotId: m.lotId ?? db.lots.find((l) => l.materialId === m.materialId && lotBalance(db, l.id).physical.gt(0))?.id ?? '', qty: m.qty }));
     // v1.33: cada purga sai do filamento da cor dela (measuredConsumption).
-    const scaled = measuredConsumption(db, order, base) ?? base;
+    const scaled = [...(measuredConsumption(db, order, base) ?? base),
+      // v1.36: insumos acrescentados na medição (quantidade + purga).
+      ...measuredExtras(db, order).filter((e) => e.lotId && e.qty > 0).map((e) => ({ lotId: e.lotId, qty: e.qty }))];
     return scaled.map((m) => ({ lotId: m.lotId, qty: String(m.qty).replace('.', ',') }));
   });
   const [f, set] = useForm({ hours: order.plannedHours as number | null, approved: String(order.qtyPlanned), rejected: '0', labor: '', notes: '', location: '' });

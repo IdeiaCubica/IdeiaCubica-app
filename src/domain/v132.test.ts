@@ -255,3 +255,32 @@ describe('v1.35', () => {
     expect([client.catalogPiece, client.customerId, latestVersion(client).items[0].input.quantity]).toEqual([undefined, cli.id, 30]);
   });
 });
+
+describe('v1.36', () => {
+  it('medição com insumo acrescentado: purga no estoque, consumo na conclusão e custo no reajustado', async () => {
+    const { recordMeasurement, measuredConsumption, measuredExtras, orderResult } = await import('./medicao');
+    const { orderReservations } = await import('./production');
+    const red = saveMaterial(db, { name: 'PLA', categoryId: db.categories.find((c) => c.isFilament)!.id, unit: 'g', active: true, filament: { materialType: 'PLA', color: 'Vermelho' } }).id;
+    registerPurchase(db, { date: '2026-11-01', items: [{ materialId: red, qty: 1000, price: '120' }], freight: '0', otherCosts: '0', payment: cash('2026-11-01') });
+    const ima = saveMaterial(db, { name: 'Ímã 10 mm', categoryId: db.categories.find((c) => !c.isFilament)!.id, unit: 'un', active: true }).id;
+    registerPurchase(db, { date: '2026-11-01', items: [{ materialId: ima, qty: 100, price: '50' }], freight: '0', otherCosts: '0', payment: cash('2026-11-01') });
+    const { q, it } = quote('Vaso', 2, 50);
+    setItemStatus(db, q.id, it.itemId, 'aprovado');
+    const o = createOrdersFromQuote(db, q.id, [it.itemId], { dueDate: '2026-12-30' })[0];
+    startOrder(db, o.id);
+    const before = orderResult(db, o);
+    recordMeasurement(db, o.id, { pieceWeightG: 50, purgeG: null, skip: false,
+      purges: [{ color: 'Azul', g: 10 }, { color: 'Vermelho', materialId: red, g: 4 }],
+      extras: [{ materialId: red, qty: 20 }, { materialId: ima, qty: 2 }] });
+    expect(o.measured!.extras).toEqual([{ materialId: red, qty: 20 }, { materialId: ima, qty: 2 }]);
+    expect(db.purgeStocks.map((p) => p.color).sort()).toEqual(['Azul', 'Vermelho']);
+    // Consumo: azul = 2×50 + 10 de purga; vermelho = 20 + 4 de purga; ímã = 2 un.
+    const base = orderReservations(db, o.id).map((r) => ({ lotId: r.lotId, qty: r.qty.toNumber() }));
+    expect(measuredConsumption(db, o, base)!.map((x) => x.qty)).toEqual([110]);
+    expect(measuredExtras(db, o).map((e) => [e.materialId, e.qty])).toEqual([[red, 24], [ima, 2]]);
+    const after = orderResult(db, o)!;
+    expect(after.adjusted!.filamentPerUnitG!.toString()).toBe('55'); // só os filamentos do orçamento
+    // custo extra: 24 g × R$ 0,12 + 2 × R$ 0,50 = R$ 3,88 a mais que o orçamento com 55 g/peça
+    expect(after.adjusted!.totalCost!.minus(before!.planned.totalCost!).gt(3.8)).toBe(true);
+  });
+});

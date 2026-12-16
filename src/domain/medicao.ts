@@ -14,13 +14,18 @@ import { dropOrderPurges, filamentColor, purgeKey, syncOrderPurges } from './pur
 import { D, Decimal, cents, sum } from './money';
 import { BusinessError, assert, audit, byId, nowISO } from './core';
 import { compareOrder, moveOrderStatus, orderBaseInput } from './production';
-import { evaluateQuote, resolveParams } from './quotes';
+import { evaluateQuote, materialCostPolicy, resolveParams } from './quotes';
+import { lotBalance } from './inventory';
+
+const lotPhysical = (db: DB, lotId: ID) => lotBalance(db, lotId).physical.toNumber();
 import { analyzeAtPrice } from './pricing';
 
 export interface MeasureInput {
   pieceWeightG: number | null; purgeG: number | null; skip: boolean;
   /** Purga por cor (v1.29). Quando informada, `purgeG` é a soma. */
   purges?: OrderPurge[];
+  /** Insumos acrescentados (fora do orçamento): quantidade do lote inteiro, sem a purga. A purga deles vai em `purges`. */
+  extras?: { materialId: ID; qty: number }[];
 }
 
 /** Registra a medição e (se ainda estiver imprimindo) leva o pedido para acabamento/inspeção. */
@@ -35,10 +40,26 @@ export function recordMeasurement(db: DB, orderId: ID, m: MeasureInput, to: 'agu
     const purges = (m.purges ?? []).map((p) => ({ ...p, color: p.color.trim(), g: Math.round((p.g || 0) * 100) / 100 })).filter((p) => p.g !== 0);
     if (purges.some((p) => p.g < 0) || (m.purgeG !== null && m.purgeG < 0)) throw new BusinessError('A purga não pode ser negativa.');
     if (purges.some((p) => !p.color)) throw new BusinessError('Informe a cor de cada purga.');
-    // v1.33: a purga é dos filamentos do pedido (os insumos do orçamento) — nunca de outro insumo.
-    const allowed = orderFilamentColors(db, o);
+    // v1.36: insumos cadastrados acrescentados na medição (não estavam no orçamento).
+    const extraMap = new Map<ID, number>();
+    for (const e of m.extras ?? []) {
+      if (!e.materialId) continue;
+      const mat = db.materials.find((x) => x.id === e.materialId);
+      if (!mat) throw new BusinessError('Insumo acrescentado não encontrado no cadastro.');
+      const q = Math.round((e.qty || 0) * 10000) / 10000;
+      if (q < 0) throw new BusinessError(`A quantidade de "${mat.name}" não pode ser negativa.`);
+      extraMap.set(mat.id, (extraMap.get(mat.id) ?? 0) + q);
+    }
+    const extraPurgeIds = new Set((m.purges ?? []).filter((p) => p.materialId && extraMap.has(p.materialId) && p.g > 0).map((p) => p.materialId!));
+    const extras = [...extraMap.entries()].filter(([id, q]) => q > 0 || extraPurgeIds.has(id)).map(([materialId, qty]) => ({ materialId, qty }));
+    // v1.33: a purga é dos filamentos do pedido (os insumos do orçamento e, na v1.36, os acrescentados).
+    const allowed = [...orderFilamentColors(db, o)];
+    for (const e of extras) {
+      const mat = db.materials.find((x) => x.id === e.materialId)!;
+      if (mat.unit === 'g' && !allowed.some((a) => a.materialId === mat.id)) allowed.push({ materialId: mat.id, color: filamentColor(db, mat.id) ?? mat.name });
+    }
     for (const p of purges) {
-      const hit = allowed.find((a) => (p.materialId && a.materialId === p.materialId) || purgeKey(a.color) === purgeKey(p.color));
+      const hit = (p.materialId ? allowed.find((a) => a.materialId === p.materialId) : undefined) ?? allowed.find((a) => purgeKey(a.color) === purgeKey(p.color));
       if (!hit) throw new BusinessError(`A purga "${p.color}" não é de um filamento deste pedido. Use os filamentos do orçamento: ${allowed.map((a) => a.color).join(', ') || 'nenhum filamento com cor'}.`);
       p.materialId = hit.materialId;
       p.color = hit.color;
@@ -48,11 +69,11 @@ export function recordMeasurement(db: DB, orderId: ID, m: MeasureInput, to: 'agu
     for (const p of purges) { const k = purgeKey(p.color); const cur = byColor.get(k); byColor.set(k, cur ? { ...cur, g: cur.g + p.g } : p); }
     const list = [...byColor.values()];
     const purgeG = m.purges ? list.reduce((s, p) => s + p.g, 0) : m.purgeG ?? 0;
-    o.measured = { pieceWeightG: m.pieceWeightG, purgeG, skipped: false, at: nowISO(), ...(m.purges ? { purges: list } : {}) };
+    o.measured = { pieceWeightG: m.pieceWeightG, purgeG, skipped: false, at: nowISO(), ...(m.purges ? { purges: list } : {}), ...(extras.length ? { extras } : {}) };
     syncOrderPurges(db, o.id, m.purges ? list : []);
   }
   if (o.status === 'em_producao') moveOrderStatus(db, o.id, to);
-  audit(db, 'Medição da peça', m.skip ? `${o.number}: não informada` : `${o.number}: ${m.pieceWeightG} g por peça, purga ${o.measured.purgeG ?? 0} g${o.measured.purges?.length ? ` (${o.measured.purges.map((p) => `${p.color} ${p.g} g`).join(', ')})` : ''}`);
+  audit(db, 'Medição da peça', m.skip ? `${o.number}: não informada` : `${o.number}: ${m.pieceWeightG} g por peça, purga ${o.measured.purgeG ?? 0} g${o.measured.purges?.length ? ` (${o.measured.purges.map((p) => `${p.color} ${p.g} g`).join(', ')})` : ''}${o.measured.extras?.length ? `; insumos acrescentados: ${o.measured.extras.map((e) => `${db.materials.find((x) => x.id === e.materialId)?.name ?? '?'} ${e.qty}`).join(', ')}` : ''}`);
 }
 
 /** Cores de filamento do pedido (para pedir a purga por cor). */
@@ -109,11 +130,35 @@ export function plannedFilamentPerUnit(input: QuoteInput): Decimal {
   return input.consumptionBasis === 'peca' && input.wastePct ? base.times(D(1).plus(D(input.wastePct).div(100))) : base;
 }
 
-/** Filamento real de 1 peça medido: peso + parte da purga do lote. */
+/** Purga dos insumos acrescentados (fora do orçamento) — não entra no filamento das peças do orçamento. */
+const extraIds = (o: ProductionOrder) => new Set((o.measured?.extras ?? []).map((e) => e.materialId));
+function quotePurgeG(o: ProductionOrder): number {
+  const m = o.measured!;
+  if (!m.purges?.length) return m.purgeG ?? 0;
+  const ex = extraIds(o);
+  return m.purges.filter((p) => !(p.materialId && ex.has(p.materialId))).reduce((s, p) => s + p.g, 0);
+}
+
+/**
+ * Insumos acrescentados na medição (v1.36): consumo de cada um (quantidade + purga) com o lote sugerido
+ * (o mais novo com saldo; sem saldo, o mais novo). Entram na baixa de estoque da conclusão.
+ */
+export function measuredExtras(db: DB, o: ProductionOrder): { materialId: ID; lotId: ID; qty: number; purgeG: number }[] {
+  const m = usable(o);
+  if (!m?.extras?.length) return [];
+  return m.extras.map((e) => {
+    const purgeG = (m.purges ?? []).filter((p) => p.materialId === e.materialId).reduce((s, p) => s + p.g, 0);
+    const lots = db.lots.filter((l) => l.materialId === e.materialId).sort((a, b) => b.date.localeCompare(a.date) || b.code.localeCompare(a.code));
+    const lot = lots.find((l) => lotPhysical(db, l.id) > 0) ?? lots[0];
+    return { materialId: e.materialId, lotId: lot?.id ?? '', qty: Math.round((e.qty + purgeG) * 10000) / 10000, purgeG };
+  });
+}
+
+/** Filamento real de 1 peça medido: peso + parte da purga do lote (só dos filamentos do orçamento). */
 export function measuredFilamentPerUnit(o: ProductionOrder): Decimal | null {
   const m = usable(o);
   if (!m) return null;
-  return D(m.pieceWeightG!).plus(D(m.purgeG ?? 0).div(Math.max(1, o.qtyPlanned)));
+  return D(m.pieceWeightG!).plus(D(quotePurgeG(o)).div(Math.max(1, o.qtyPlanned)));
 }
 
 /** Total de filamento medido do pedido (peso × quantidade + purga): ponto de partida da conclusão. */
@@ -133,8 +178,10 @@ export function measuredConsumption(db: DB, o: ProductionOrder, base: { lotId: I
   if (total <= 0) return null;
   const pieces = (m.pieceWeightG ?? 0) * o.qtyPlanned;
   const target = new Map<ID, number>([...planned.entries()].map(([id, q]) => [id, pieces * (q / total)]));
-  const purges = m.purges?.length ? m.purges : m.purgeG ? [{ color: '', g: m.purgeG }] : [];
+  const ex = extraIds(o);
+  const purges = (m.purges?.length ? m.purges : m.purgeG ? [{ color: '', g: m.purgeG }] : []) as OrderPurge[];
   for (const p of purges) {
+    if (p.materialId && ex.has(p.materialId) && !planned.has(p.materialId)) continue; // purga de insumo acrescentado: vai na linha dele
     const mid = (p.materialId && planned.has(p.materialId) ? p.materialId : undefined)
       ?? [...planned.keys()].find((id) => purgeKey(filamentColor(db, id) ?? '') === purgeKey(p.color));
     if (mid) target.set(mid, (target.get(mid) ?? 0) + p.g);
@@ -149,7 +196,7 @@ export function measuredConsumption(db: DB, o: ProductionOrder, base: { lotId: I
 
 export function measuredFilamentTotal(o: ProductionOrder): Decimal | null {
   const m = usable(o);
-  return m ? D(m.pieceWeightG!).times(o.qtyPlanned).plus(m.purgeG ?? 0) : null;
+  return m ? D(m.pieceWeightG!).times(o.qtyPlanned).plus(quotePurgeG(o)) : null;
 }
 
 export interface ResultColumn {
@@ -189,14 +236,23 @@ export function orderResult(db: DB, o: ProductionOrder) {
     adj.consumptionBasis = 'total'; // a purga já está no peso informado
     adj.wastePct = null;
     adj.manualPriceUnit = priceUnit ? priceUnit.toString() : null;
+    // v1.36: insumos acrescentados na medição entram no custo (quantidade + purga, por peça).
+    const pAdj = structuredClone(p);
+    for (const e of measuredExtras(db, o)) {
+      const mat = db.materials.find((x) => x.id === e.materialId);
+      if (!mat || e.qty <= 0) continue;
+      const pol = materialCostPolicy(db, mat.id);
+      pAdj.materials = { ...pAdj.materials, [mat.id]: { label: `${mat.code} · ${mat.name}`, unitCost: pol.unitCost ? pol.unitCost.toString() : null, unit: mat.unit, source: pol.source } };
+      adj.materials.push({ materialId: mat.id, qtyPerUnit: D(e.qty).div(qty).toDecimalPlaces(4).toNumber() });
+    }
     try {
-      const evA = evaluateQuote(adj, p);
+      const evA = evaluateQuote(adj, pAdj);
       // Mesmo preço vendido, inclusive o arredondamento do valor final quando o preço era o sugerido.
       const aa = priceUnit && evA.pricing.channel
         ? analyzeAtPrice(priceUnit, evA.costs, evA.pricing.channel, D(input.discountPct ?? '0'), ev.pricing.selectedSource === 'recomendado' ? input.rounding : 'nenhum')
         : evA.pricing.analysis;
       adjusted = { filamentPerUnitG: realPerUnit, unitCost: evA.costs.unitTotal, totalCost: evA.costs.total, netRevenue, result: aa ? aa.result : null, marginPct: aa ? aa.marginPct : null };
-      const evS = evaluateQuote({ ...adj, manualPriceUnit: null }, p);
+      const evS = evaluateQuote({ ...adj, manualPriceUnit: null }, pAdj);
       suggestedUnit = evS.pricing.recommendedRoundedUnit ?? evS.pricing.recommendedUnit;
     } catch { adjusted = null; }
   }
